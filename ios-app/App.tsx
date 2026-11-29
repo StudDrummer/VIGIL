@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (7)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (9)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -857,6 +857,12 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/open-setup`,{},gh);setAskedBox(true);}
     catch(e:any){setErr(e?.response?.data?.reason||'Could not reach VIGIL. Check the internet on this phone.');}
   };
+  // ONLINE_FIRST_V1: a box that is online (for example on Wi-Fi but still without a camera account)
+  // does not show its setup Wi-Fi by itself any more: ask it to, through VIGIL Cloud, the moment
+  // the family reaches the Connect step.
+  useEffect(()=>{
+    if(cur==='connect'&&relay?.box_online&&!askedBox)openSetupOnBox();
+  },[cur,relay?.box_online]);
   // find the box while the phone is on its Wi-Fi
   useEffect(()=>{
     if(cur!=='connect')return;

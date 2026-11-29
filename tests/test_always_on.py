@@ -174,6 +174,27 @@ def test_saved_wifi_in_range_gets_repairs_not_setup():
     assert not any(g.startswith("setup") for g in got)
 
 
+def test_online_without_camera_account_stays_online():
+    """ONLINE_FIRST_V1: no camera account yet, but online: stay online (updates, Tailscale)."""
+    reset()
+    real = ws.has_camera_account
+    ws.has_camera_account = lambda cfg=None: False
+    try:
+        got = [ws.tick(t) for t in range(1000, 1000 + 600, 15)]
+        assert set(got) == {"internet (no camera account yet)"}, set(got)
+        assert not os.path.exists(ws.FLAG)
+        # offline and no camera account: setup Wi-Fi as before
+        reset(); W.update(assoc=False, visible=[])
+        got = [ws.tick(t) for t in range(1000, 1000 + 60, 15)]
+        assert "setup: no camera account" in got, got
+        ws.NET["hotspot_since"] = 1045                   # the test clock: open_setup stamps real time
+        # the hotspot steps aside after 10 minutes to try the saved Wi-Fi, account or not
+        got = [ws.tick(t) for t in range(1060, 1060 + 700, 15)]
+        assert "left hotspot to look for saved Wi-Fi" in got, got
+    finally:
+        ws.has_camera_account = real
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

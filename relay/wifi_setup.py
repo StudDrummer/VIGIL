@@ -392,14 +392,16 @@ def tick(now=None):
     if os.path.exists(FLAG) and not hotspot_active():           # HOTSPOT_CHECK_V1: it failed or was dropped: open it again
         print("[wifi-setup] setup Wi-Fi is not actually on; opening it again", flush=True)
         os.remove(FLAG)
-        if not (ready and saved):
+        if not (ready and saved) and not (saved and link_state() == "internet"):
             open_setup("setup Wi-Fi was down")
             return "hotspot reopened"
         NET.update(hotspot_since=None)
     if os.path.exists(FLAG):                                    # hotspot is up
         if now < NET["forced_until"]:
             return "hotspot"                                    # asked from the app: stay up for the person
-        if ready and (saved or wired()) and now - (NET["hotspot_since"] or now) >= STEP_ASIDE_S and not hotspot_clients():
+        # ONLINE_FIRST_V1: step aside even without a camera account, so the box can get online,
+        # update itself and be reached from home; the app opens setup again when it needs it.
+        if (saved or wired()) and now - (NET["hotspot_since"] or now) >= STEP_ASIDE_S and not hotspot_clients():
             hotspot_off()                                       # step aside and look for the saved Wi-Fi
             NET.update(hotspot_since=None, offline_since=now, level=0, gone_checked=False)
             return "left hotspot to look for saved Wi-Fi"
@@ -409,11 +411,18 @@ def tick(now=None):
     if not saved:
         open_setup("no Wi-Fi saved")
         return "setup: no wifi"
-    if not ready:
-        open_setup("no camera account yet")
-        return "setup: no camera account"
     keep_retrying()
     st = link_state()
+    if not ready:
+        # ONLINE_FIRST_V1: a box that is online but has no camera account yet used to drop its
+        # Wi-Fi at once for its setup Wi-Fi, so it never updated and nobody could reach it. Now it
+        # stays online (updates, Tailscale, the cloud sees "needs camera account"), and the VIGIL
+        # app asks it, through the cloud, to open its setup Wi-Fi when the family sets the camera up.
+        if st == "internet":
+            NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True)
+            return "internet (no camera account yet)"
+        open_setup("no camera account yet")
+        return "setup: no camera account"
     if st in ("internet", "local"):
         if NET["offline_since"] and st == "internet":
             print("[net] back online after %.0f s" % (now - NET["offline_since"]), flush=True)
