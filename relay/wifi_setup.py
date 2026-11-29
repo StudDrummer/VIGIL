@@ -320,10 +320,19 @@ def keep_retrying():
         NET["retries_fixed"].add(name)
 
 
+def saved_ssid(name):
+    """SAVED_SSID_V1: a saved Wi-Fi's real network name. The saved entry's own name often differs
+    (Raspberry Pi Imager calls it "preconfigured", NetworkManager adds " 1" to repeats), and
+    comparing that to the names in a scan said "not in range" while it was."""
+    rc, out = sh("nmcli", "-g", "802-11-wireless.ssid", "connection", "show", name)
+    out = out.strip()
+    return out if rc == 0 and out else name
+
+
 def saved_visible():
     """Is any saved Wi-Fi in range? (A scan is not possible while the hotspot is up.)"""
     seen = {n for n, _s in scan()}
-    return any(k in seen for k in known_wifi())
+    return any(k in seen or saved_ssid(k) in seen for k in known_wifi())
 
 
 def hotspot_clients():

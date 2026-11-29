@@ -47,11 +47,17 @@ The green light on the board is the only thing a family needs to read:
 5. **Check.** Within a minute the light goes steady and
    `cat /var/lib/vigil-relay/status.json` says `"state": "sending"`. In the app
    the camera shows Online and the live view works.
-6. **Test the Wi-Fi setup.** Turn your router's Wi-Fi off (or move the box out of
-   range) and wait 2 minutes: the light double-blinks and **VIGIL-Setup** appears.
-   Join it, pick a network, check the light goes steady again.
-7. **Burn in.** Leave it running 3 days. Check the app each day.
-8. **Print the card.** `python3 vigilctl.py card homeXX --tapo-user vigil --tapo-pass '...' --app-link <TestFlight link> --contact <your email>`
+6. **Save the Wi-Fi of the home it is going to.** Ask the family for their Wi-Fi name and
+   password, then `sudo bash ~/VIGIL/relay/add_wifi.sh "Their Wi-Fi" "their password"`. The box
+   then works the moment it is plugged in there, with no setup. Pack an Ethernet cable too:
+   plugged into their router it needs no setup either.
+7. **Preflight.** `sudo bash ~/VIGIL/relay/preflight.sh --hotspot-test`, look for
+   **VIGIL-homeXX** on your iPhone and join it with the card's code; 3 minutes later
+   `sudo bash ~/VIGIL/relay/preflight.sh` must end **READY TO SHIP**. It checks the code is the
+   newest tested version, the setup code, Tailscale (never expiring), power, the saved Wi-Fi and
+   the hotspot test.
+8. **Burn in.** Leave it running 3 days. Check the app each day.
+9. **Print the card.** `python3 vigilctl.py card homeXX --tapo-user vigil --tapo-pass '...' --app-link <TestFlight link> --contact <your email>`
    writes `config/card_homeXX.html`. Open it, print it, put it in the box.
 
 ## When the box cannot reach the camera on Wi-Fi
