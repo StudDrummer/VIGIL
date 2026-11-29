@@ -1,0 +1,93 @@
+#!/bin/bash
+# BOX_RESCUE_V1: run on the Mac, at home, next to a VIGIL box that is not online. It waits for
+# the box's setup Wi-Fi, joins it, gives the box your home Wi-Fi, brings the Mac back home,
+# then updates the box to the newest tested code and runs its ready-to-ship check.
+# After the first run the box knows this Mac's key, so it asks only for the box's sudo password.
+#
+#   bash tools/box_rescue.sh 02          for vigil-home02 (or 01, 03 ...)
+#
+# You type: the setup code on the box's card, your home Wi-Fi name and password, and the box's
+# password (the 'vigil' user) when ssh or sudo ask. Nothing is saved on the Mac except an ssh key.
+set -uo pipefail
+N=${1:?which box? for example: bash tools/box_rescue.sh 02}
+BOX="vigil-home$N"; SETUP="VIGIL-home$N"; AP=10.42.0.1
+IF=$(networksetup -listallhardwareports | awk '/Wi-Fi|AirPort/{getline; print $2; exit}')
+SSHO="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=8"
+say() { printf "\n\033[1m%s\033[0m\n" "$*"; }
+scan() { swift -e 'import CoreWLAN; for n in try! CWWiFiClient.shared().interface()!.scanForNetworks(withSSID: nil) { print(n.ssid ?? "-") }' 2>/dev/null | sort -u; }
+online_host() {    # prints an address the box answers ssh on, if it is on the home network or Tailscale
+  for h in "$BOX.local" "$(tailscale ip -4 "$BOX" 2>/dev/null | head -1)"; do
+    [ -n "$h" ] && nc -z -G 3 "$h" 22 >/dev/null 2>&1 && { echo "$h"; return 0; }
+  done; return 1
+}
+finish() {
+  H=$1
+  say "Updating $BOX and checking it (asks the box's password for sudo)"
+  ssh -t $SSHO "vigil@$H" "sudo /opt/vigil-relay/autoupdate.sh; echo; echo \"code: \$(cut -c1-7 /opt/vigil-relay/VERSION)\"; sudo tail -4 /var/lib/vigil-relay/rescue.log 2>/dev/null; echo; sudo bash /opt/vigil-src/relay/preflight.sh"
+  exit 0
+}
+
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+
+if H=$(online_host); then say "$BOX is already on your network at $H"; finish "$H"; fi
+
+read -rp "Setup code on the $BOX card (like ABCD-1234): " CODE
+CODE=$(printf %s "$CODE" | tr -cd 'A-Za-z0-9' | tr a-z A-Z)
+[ ${#CODE} -ge 8 ] || CODE=vigilsetup
+read -rp "Your home Wi-Fi name (exactly, the 2.4 GHz one if they differ): " HOMEWIFI
+read -rsp "Password of $HOMEWIFI: " HOMEPW; echo
+
+say "Waiting for $SETUP (up to 25 minutes; unplugging the box and plugging it back in can speed it up)"
+for i in $(seq 1 75); do
+  if scan | grep -qx "$SETUP"; then echo "found $SETUP"; break; fi
+  if H=$(online_host); then say "$BOX came online by itself at $H"; finish "$H"; fi
+  printf "."; sleep 20
+  [ "$i" = 75 ] && { echo; echo "No $SETUP after 25 minutes. Tell Claude what the box's light is doing."; exit 1; }
+done
+
+say "Joining $SETUP"
+networksetup -setairportnetwork "$IF" "$SETUP" "$CODE"
+for i in $(seq 1 20); do ping -c1 -t1 $AP >/dev/null 2>&1 && break; sleep 2; done
+ping -c1 -t2 $AP >/dev/null 2>&1 || { echo "Could not reach the box on $SETUP. Is the code right? Run this again."; networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"; exit 1; }
+
+say "Letting the box know this Mac (asks the box's password once)"
+ssh-keygen -R $AP >/dev/null 2>&1
+ssh-copy-id $SSHO "vigil@$AP" >/dev/null 2>&1 || ssh-copy-id $SSHO "vigil@$AP"
+
+TMP=$(mktemp)
+{
+  printf 'SSID=%q\nPSK=%q\n' "$HOMEWIFI" "$HOMEPW"
+  cat <<'R'
+LOG=/var/lib/vigil-relay/rescue.log; mkdir -p /var/lib/vigil-relay
+nmcli connection delete home >/dev/null 2>&1
+nmcli connection add type wifi ifname wlan0 con-name home ssid "$SSID" wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PSK" \
+  connection.autoconnect yes connection.autoconnect-priority 20 connection.autoconnect-retries 0 802-11-wireless.powersave 2 >/dev/null \
+  && echo "saved $SSID on the box" || { echo "could not save the Wi-Fi"; exit 1; }
+cat > /tmp/vigil_switch.sh <<'S'
+echo "== rescue $(date)"
+systemctl stop vigil-wifi-setup
+sleep 3
+nmcli connection down vigil-setup; nmcli connection delete vigil-setup; rm -f /run/vigil-relay/setup-mode
+for i in 1 2 3; do nmcli connection up home && break; sleep 10; done
+for i in $(seq 1 30); do ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && break; sleep 4; done
+if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then echo "online"; /opt/vigil-relay/autoupdate.sh; else echo "NOT online: the Wi-Fi password may be wrong"; fi
+systemctl start vigil-wifi-setup
+echo "code $(cut -c1-7 /opt/vigil-relay/VERSION)"
+S
+nohup bash /tmp/vigil_switch.sh >>$LOG 2>&1 &
+echo "the box is switching to $SSID now"
+R
+} > "$TMP"
+scp -q $SSHO "$TMP" "vigil@$AP:/tmp/vigil_rescue.sh"; rm -f "$TMP"
+say "Giving the box your Wi-Fi (asks the box's password for sudo)"
+ssh -t $SSHO "vigil@$AP" "sudo bash /tmp/vigil_rescue.sh; rm -f /tmp/vigil_rescue.sh"
+
+say "Back to $HOMEWIFI"
+sleep 5
+networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"
+say "Waiting for $BOX on your network (up to 4 minutes)"
+for i in $(seq 1 48); do
+  if H=$(online_host); then echo; echo "$BOX is online at $H"; sleep 60; finish "$H"; fi
+  printf "."; sleep 5
+done
+echo; echo "$BOX did not come onto $HOMEWIFI. The password may be wrong: run this again in 15 minutes."
