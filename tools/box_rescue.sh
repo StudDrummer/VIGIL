@@ -46,9 +46,23 @@ for i in $(seq 1 75); do
 done
 
 say "Joining $SETUP"
-networksetup -setairportnetwork "$IF" "$SETUP" "$CODE"
-for i in $(seq 1 20); do ping -c1 -t1 $AP >/dev/null 2>&1 && break; sleep 2; done
-ping -c1 -t2 $AP >/dev/null 2>&1 || { echo "Could not reach the box on $SETUP. Is the code right? Run this again."; networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"; exit 1; }
+# the card's code first; then 'vigilsetup', which a box uses when no setup code was saved on it
+JOINED=""
+for try in 1 2 3; do
+  for PW in "$CODE" vigilsetup; do
+    if ! networksetup -setairportnetwork "$IF" "$SETUP" "$PW" 2>&1 | grep -q .; then
+      for i in $(seq 1 15); do ping -c1 -t1 $AP >/dev/null 2>&1 && break; sleep 2; done
+      ping -c1 -t2 $AP >/dev/null 2>&1 && { JOINED="$PW"; break 2; }
+    fi
+  done
+  echo "  not joined yet, trying again"; sleep 10
+done
+if [ -z "$JOINED" ]; then
+  echo "Could not join $SETUP with the card's code or 'vigilsetup'."
+  echo "Run this again right away (the network stays up about 5 minutes), and tell Claude if it fails again."
+  networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"; exit 1
+fi
+[ "$JOINED" = vigilsetup ] && echo "  joined with 'vigilsetup': this box has no setup code saved; the check at the end will flag it"
 
 say "Letting the box know this Mac (asks the box's password once)"
 ssh-keygen -R $AP >/dev/null 2>&1
