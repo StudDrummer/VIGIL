@@ -83,11 +83,14 @@ say "Giving the box your Wi-Fi (asks the box's password for sudo)"
 ssh -t $SSHO "vigil@$AP" "sudo bash /tmp/vigil_rescue.sh; rm -f /tmp/vigil_rescue.sh"
 
 say "Back to $HOMEWIFI"
-sleep 5
-networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"
+for i in 1 2 3 4 5 6; do
+  sleep 5
+  networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW" 2>&1 | grep -q . || break   # silent = joined
+done
 say "Waiting for $BOX on your network (up to 4 minutes)"
 for i in $(seq 1 48); do
-  if H=$(online_host); then echo; echo "$BOX is online at $H"; sleep 60; finish "$H"; fi
+  if H=$(online_host); then echo; echo "$BOX is online at $H; letting it finish updating itself (90 s)"; sleep 90
+    H=$(online_host) || { echo "$BOX dropped off again. Run this again and tell Claude."; exit 1; }; finish "$H"; fi
   printf "."; sleep 5
 done
 echo; echo "$BOX did not come onto $HOMEWIFI. The password may be wrong: run this again in 15 minutes."
