@@ -54,6 +54,25 @@ FIN
 
 [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
 
+LOGS='echo "== power: $(vcgencmd get_throttled)"; echo "== rescue log"; sudo tail -25 /var/lib/vigil-relay/rescue.log; echo "== Wi-Fi helper"; sudo journalctl -u vigil-wifi-setup -n 30 --no-pager -o cat; echo "== Wi-Fi driver"; sudo dmesg | grep -iE "brcmf|voltage" | tail -8; echo "== code $(cut -c1-7 /opt/vigil-relay/VERSION)"'
+if [ "${2:-}" = "--logs" ]; then     # what happened on the box: from your network, or by joining its setup Wi-Fi
+  if H=$(online_host); then ssh -t $SSHO "vigil@$H" "$LOGS"; exit 0; fi
+  read -rp "Setup code on the $BOX card: " CODE; CODE=$(printf %s "$CODE" | tr -cd 'A-Za-z0-9' | tr a-z A-Z)
+  read -rp "Your home Wi-Fi name: " HOMEWIFI; read -rsp "Password of $HOMEWIFI: " HOMEPW; echo
+  say "Waiting for $BOX (on your network) or $SETUP"
+  for i in $(seq 1 75); do
+    if H=$(online_host); then ssh -t $SSHO "vigil@$H" "$LOGS"; exit 0; fi
+    if scan | grep -qx "$SETUP"; then
+      networksetup -setairportnetwork "$IF" "$SETUP" "$CODE"
+      for j in $(seq 1 15); do ping -c1 -t1 $AP >/dev/null 2>&1 && break; sleep 2; done
+      ssh -t $SSHO "vigil@$AP" "$LOGS"
+      networksetup -setairportnetwork "$IF" "$HOMEWIFI" "$HOMEPW"; exit 0
+    fi
+    printf "."; sleep 20
+  done
+  exit 1
+fi
+
 if H=$(online_host); then say "$BOX is already on your network at $H"; finish "$H"; fi
 
 read -rp "Setup code on the $BOX card (like ABCD-1234): " CODE

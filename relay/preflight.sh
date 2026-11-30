@@ -79,7 +79,9 @@ for u in vigil-relay vigil-wifi-setup vigil-update.timer vigil-weekly-reboot.tim
   systemctl is-enabled -q $u 2>/dev/null && systemctl is-active -q $u && ok "$u" || bad "$u is not running and enabled: systemctl enable --now $u"
 done
 T=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
-[ -z "$T" ] || [ "$T" = "0x0" ] && ok "power supply fine" || bad "power supply too weak ($T): use the official 5 V 2.5 A supply"
+if [ -z "$T" ] || [ "$T" = "0x0" ]; then ok "power supply fine"
+elif [ $(( T & 0x5 )) -ne 0 ]; then bad "power too low RIGHT NOW ($T): Wi-Fi drops like this. Use a 5 V 2.5 A supply and a short thick cable"
+else warn "power dipped too low at some point since it started ($T), fine now. A 5 V 2.5 A supply avoids it"; fi
 rfkill list wifi 2>/dev/null | grep -q "blocked: yes" && bad "Wi-Fi is switched off (rfkill): sudo raspi-config nonint do_wifi_country US" || ok "Wi-Fi radio on"
 C=$(raspi-config nonint get_wifi_country 2>/dev/null || iw reg get | awk '/country/{print $2; exit}' | tr -d :)
 [ -n "$C" ] && [ "$C" != "00" ] && ok "Wi-Fi country: $C" || warn "Wi-Fi country not set: sudo raspi-config nonint do_wifi_country IN"
