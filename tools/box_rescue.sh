@@ -23,7 +23,32 @@ online_host() {    # prints an address the box answers ssh on, if it is on the h
 finish() {
   H=$1
   say "Updating $BOX and checking it (asks the box's password for sudo)"
-  ssh -t $SSHO "vigil@$H" "sudo /opt/vigil-relay/autoupdate.sh; echo; echo \"code: \$(cut -c1-7 /opt/vigil-relay/VERSION)\"; sudo tail -4 /var/lib/vigil-relay/rescue.log 2>/dev/null; echo; sudo bash /opt/vigil-src/relay/preflight.sh"
+  F=$(mktemp)
+  cat > "$F" <<'FIN'
+if ! getent hosts github.com >/dev/null; then
+  echo "name lookup broken: using 1.1.1.1 and 8.8.8.8"
+  C=$(nmcli -t -f NAME,DEVICE connection show --active | awk -F: '$2=="wlan0"{print $1; exit}')
+  [ -n "$C" ] && nmcli connection modify "$C" ipv4.dns "1.1.1.1 8.8.8.8" ipv4.ignore-auto-dns yes && nmcli device reapply wlan0 2>/dev/null
+  sleep 3
+  getent hosts github.com >/dev/null || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
+fi
+timedatectl set-ntp true 2>/dev/null
+for i in $(seq 1 30); do timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes && break; sleep 2; done
+echo "clock: $(date)"
+for i in 1 2 3 4 5 6; do
+  /opt/vigil-relay/autoupdate.sh
+  grep -q ONLINE_FIRST_V1 /opt/vigil-relay/wifi_setup.py && break
+  sleep 15
+done
+echo "code: $(cut -c1-7 /opt/vigil-relay/VERSION)"
+if grep -q ONLINE_FIRST_V1 /opt/vigil-relay/wifi_setup.py; then systemctl restart vigil-wifi-setup
+else systemctl stop vigil-wifi-setup; echo "update not in: Wi-Fi helper kept off so the box stays online; tell Claude"; fi
+tail -4 /var/lib/vigil-relay/rescue.log 2>/dev/null
+echo
+[ -f /opt/vigil-src/relay/preflight.sh ] && bash /opt/vigil-src/relay/preflight.sh
+FIN
+  scp -q $SSHO "$F" "vigil@$H:/tmp/vigil_finish.sh"; rm -f "$F"
+  ssh -t $SSHO "vigil@$H" "sudo bash /tmp/vigil_finish.sh; rm -f /tmp/vigil_finish.sh"
   exit 0
 }
 
@@ -86,6 +111,15 @@ for i in 1 2 3; do nmcli connection up home && break; sleep 10; done
 for i in $(seq 1 30); do ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && break; sleep 4; done
 if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
   echo "online"
+  # some boxes came back with a broken name lookup (ping 1.1.1.1 works, github.com does not)
+  if ! getent hosts github.com >/dev/null; then
+    echo "name lookup broken: using 1.1.1.1 and 8.8.8.8"
+    nmcli connection modify home ipv4.dns "1.1.1.1 8.8.8.8" ipv4.ignore-auto-dns yes
+    nmcli device reapply wlan0 2>/dev/null
+    sleep 3
+    getent hosts github.com >/dev/null || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
+    getent hosts github.com >/dev/null && echo "name lookup works" || echo "name lookup STILL broken"
+  fi
   # a box that was off for weeks starts with a wrong clock, and GitHub refuses it until the clock is set
   timedatectl set-ntp true 2>/dev/null
   for i in $(seq 1 30); do timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes && break; sleep 2; done

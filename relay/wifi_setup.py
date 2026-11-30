@@ -320,6 +320,31 @@ def keep_retrying():
         NET["retries_fixed"].add(name)
 
 
+_DNS = {"checked": 0.0}
+
+
+def ensure_dns(now):
+    """DNS_FIX_V1: a box came back with internet but no name lookup (ping 1.1.1.1 worked,
+    github.com did not), so it could not update or report. Every 10 minutes while online, if
+    names do not resolve, use 1.1.1.1 and 8.8.8.8 on the Wi-Fi in use (no disconnect)."""
+    if now - _DNS["checked"] < 600:
+        return None
+    _DNS["checked"] = now
+    import socket
+    try:
+        socket.getaddrinfo("github.com", 443)
+        return None
+    except Exception:
+        pass
+    rc, out = sh("nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active")
+    name = next((l.split(":")[0] for l in out.splitlines() if l.endswith(":wlan0")), None)
+    if name:
+        sh("nmcli", "connection", "modify", name, "ipv4.dns", "1.1.1.1 8.8.8.8", "ipv4.ignore-auto-dns", "yes")
+        sh("nmcli", "device", "reapply", "wlan0")
+    print("[net] name lookup was broken; using 1.1.1.1 and 8.8.8.8", flush=True)
+    return "dns fixed"
+
+
 def saved_ssid(name):
     """SAVED_SSID_V1: a saved Wi-Fi's real network name. The saved entry's own name often differs
     (Raspberry Pi Imager calls it "preconfigured", NetworkManager adds " 1" to repeats), and
@@ -420,6 +445,7 @@ def tick(now=None):
         # app asks it, through the cloud, to open its setup Wi-Fi when the family sets the camera up.
         if st == "internet":
             NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True)
+            ensure_dns(now)
             return "internet (no camera account yet)"
         open_setup("no camera account yet")
         return "setup: no camera account"
@@ -428,6 +454,7 @@ def tick(now=None):
             print("[net] back online after %.0f s" % (now - NET["offline_since"]), flush=True)
         if st == "internet":
             NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True)
+            ensure_dns(now)
             return st
         # "local": on a Wi-Fi whose internet is down. Usually the router's problem, so wait. But if this
         # box has never been online since it started (just set up on the wrong network, or a guest

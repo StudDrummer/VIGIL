@@ -30,3 +30,17 @@ assert ws.saved_visible(), "the saved network is in range under its real name"
 VISIBLE[:] = ["Neighbour"]
 assert not ws.saved_visible()
 print("ALL PASS")
+
+# DNS_FIX_V1: names do not resolve while online -> 1.1.1.1 / 8.8.8.8 on the active Wi-Fi
+import socket  # noqa: E402
+calls = []
+ws.sh = lambda *c, timeout=30: (calls.append(c) or (0, "home:wlan0\nlo:lo\n" if c[:3] == ("nmcli", "-t", "-f") else ""))
+real = socket.getaddrinfo
+socket.getaddrinfo = lambda *a, **k: (_ for _ in ()).throw(OSError("no dns"))
+try:
+    assert ws.ensure_dns(10_000) == "dns fixed"
+    assert ("nmcli", "connection", "modify", "home", "ipv4.dns", "1.1.1.1 8.8.8.8", "ipv4.ignore-auto-dns", "yes") in calls
+    assert ws.ensure_dns(10_100) is None, "checked at most every 10 minutes"
+finally:
+    socket.getaddrinfo = real
+print("DNS PASS")
