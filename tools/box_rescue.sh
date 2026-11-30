@@ -84,8 +84,21 @@ sleep 3
 nmcli connection down vigil-setup; nmcli connection delete vigil-setup; rm -f /run/vigil-relay/setup-mode
 for i in 1 2 3; do nmcli connection up home && break; sleep 10; done
 for i in $(seq 1 30); do ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && break; sleep 4; done
-if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then echo "online"; /opt/vigil-relay/autoupdate.sh; else echo "NOT online: the Wi-Fi password may be wrong"; fi
-systemctl start vigil-wifi-setup
+if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
+  echo "online"
+  # a box that was off for weeks starts with a wrong clock, and GitHub refuses it until the clock is set
+  timedatectl set-ntp true 2>/dev/null
+  for i in $(seq 1 30); do timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -q yes && break; sleep 2; done
+  echo "clock $(date)"
+  # never restart the old Wi-Fi helper: it drops the Wi-Fi again when there is no camera account
+  for i in $(seq 1 12); do
+    /opt/vigil-relay/autoupdate.sh
+    grep -q ONLINE_FIRST_V1 /opt/vigil-relay/wifi_setup.py && break
+    echo "update not in yet; trying again in 20 s"; sleep 20
+  done
+else echo "NOT online: the Wi-Fi password may be wrong"; fi
+if grep -q ONLINE_FIRST_V1 /opt/vigil-relay/wifi_setup.py; then systemctl start vigil-wifi-setup; echo "Wi-Fi helper back on (new code)"
+else echo "Wi-Fi helper left off until the update is in (a reboot turns it back on)"; fi
 echo "code $(cut -c1-7 /opt/vigil-relay/VERSION)"
 S
 nohup bash /tmp/vigil_switch.sh >>$LOG 2>&1 &
@@ -103,7 +116,7 @@ for i in 1 2 3 4 5 6; do
 done
 say "Waiting for $BOX on your network (up to 4 minutes)"
 for i in $(seq 1 48); do
-  if H=$(online_host); then echo; echo "$BOX is online at $H; letting it finish updating itself (90 s)"; sleep 90
+  if H=$(online_host); then echo; echo "$BOX is online at $H; letting it finish updating itself (2 minutes)"; sleep 120
     H=$(online_host) || { echo "$BOX dropped off again. Run this again and tell Claude."; exit 1; }; finish "$H"; fi
   printf "."; sleep 5
 done
