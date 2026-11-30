@@ -588,7 +588,9 @@ def main():
             time.sleep(5)
             continue
         if not cfg.get("VIGIL_SOURCE_URL") and not (cfg.get("VIGIL_TAPO_USER") and cfg.get("VIGIL_TAPO_PASS")):
-            light.state = "setup"             # APP_SETUP_V1: the VIGIL app sends the camera account
+            light.state = "no_camera"         # APP_SETUP_V1: the VIGIL app sends the camera account. Slow
+            # blink, not the setup double blink: with ONLINE_FIRST_V1 the box stays on the home Wi-Fi
+            # here, and a double blink would tell the family to look for a setup Wi-Fi that is not on.
             write_status(state="needs_camera_account")
             time.sleep(5)
             continue

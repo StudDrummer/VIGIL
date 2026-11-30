@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (9)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (10)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -828,7 +828,12 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const [first,setFirst]=useState<string|null>(null);
   const [done,setDone]=useState(false);
   const [lightTip,setLightTip]=useState<string|null>(null);
-  const [otherAcct,setOtherAcct]=useState(false);                 // the camera uses a different camera account
+  const [otherAcct,setOtherAcct]=useState(false);
+  // JOIN_WAIT_V1: after asking a box (through the cloud) to open its setup Wi-Fi, wait until it can
+  // be up (about 45 s) before joining, then retry a few times instead of failing on the first try.
+  const [readyAt,setReadyAt]=useState(0);
+  const [nowT,setNowT]=useState(Date.now());
+  const tries=useRef(0);                 // the camera uses a different camera account
   const foundOnce=useRef(false);
   const sheet=useRef(new Animated.Value(0)).current;
   const fadeIn=useRef(new Animated.Value(0)).current;
@@ -854,7 +859,8 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const boxWorking=!!relay?.box_online&&!['wifi_setup','needs_camera_account'].includes(relay?.state);
   // a box that is online: ask it (through VIGIL Cloud) to open its setup Wi-Fi for 15 minutes
   const openSetupOnBox=async()=>{
-    try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/open-setup`,{},gh);setAskedBox(true);}
+    try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/open-setup`,{},gh);setAskedBox(true);
+      setReadyAt(Date.now()+45000);tries.current=0;}
     catch(e:any){setErr(e?.response?.data?.reason||'Could not reach VIGIL. Check the internet on this phone.');}
   };
   // ONLINE_FIRST_V1: a box that is online (for example on Wi-Fi but still without a camera account)
@@ -901,8 +907,20 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     try{await Hotspot.join(boxSsid,boxPw);setJoinState('looking');
       // iOS sometimes reports success without joining: if the box has not answered in 25 s, explain
       setTimeout(()=>setJoinState(s0=>s0==='looking'?'failed':s0),25000);
-    }catch(e:any){setJoinState('failed');setJoinMsg(HOTSPOT_ERR[String(e?.code)]||null);}
+    }catch(e:any){
+      const code=String(e?.code);
+      if(readyAt&&tries.current<4&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
+        tries.current++;setJoinState('joining');
+        setJoinMsg(`${boxSsid} is not on yet. Trying again in 15 seconds (${tries.current} of 4).`);
+        setTimeout(()=>joinRef.current(),15000);return;}
+      setJoinState('failed');setJoinMsg(HOTSPOT_ERR[code]||null);}
   };
+  const joinRef=useRef(joinBox);joinRef.current=joinBox;
+  useEffect(()=>{ if(!readyAt)return; const t=setInterval(()=>setNowT(Date.now()),1000); return()=>clearInterval(t); },[readyAt]);
+  useEffect(()=>{     // the wait is over: join by itself
+    if(cur==='connect'&&readyAt&&nowT>=readyAt&&joinState==='idle'&&!box&&tries.current===0){tries.current=0;joinBox();}
+  },[nowT,readyAt,cur]);
+  const waitLeft=readyAt?Math.max(0,Math.ceil((readyAt-nowT)/1000)):0;
   // live progress from the box itself, then the first picture
   useEffect(()=>{
     if(cur!=='live')return;
@@ -1035,13 +1053,15 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       <Label/>
       <Title t="Connect to the box" sub={`Your phone joins ${boxSsid} for a moment to give the box your Wi-Fi.`}/>
       {askedBox&&<View style={[s.card,{marginTop:14}]}><Text style={{color:C.text,fontSize:15,lineHeight:22}}>
-        The box is switching to setup. In about a minute its light blinks twice, and {boxSsid} appears. It stays open for 15 minutes.</Text></View>}
+        The box is switching to setup. In under a minute its light blinks twice and {boxSsid} appears; VIGIL then joins it by itself. It stays open for 15 minutes.</Text></View>}
       {!code&&<View style={{marginTop:16}}>
         <Text style={{color:C.sub,fontSize:14,marginBottom:6}}>Setup code from the card (it is also the box's Wi-Fi password)</Text>
         <TextInput value={codeTyped} onChangeText={t=>{const c=t.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);setCodeTyped(c.length>4?c.slice(0,4)+'-'+c.slice(4):c);}}
           placeholder="ABCD-1234" placeholderTextColor={C.muted} autoCapitalize="characters" autoCorrect={false}
           style={{color:C.text,fontSize:24,letterSpacing:3,textAlign:'center',padding:14,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border}}/></View>}
-      {joinState!=='looking'&&joinState!=='joining'&&<TouchableOpacity onPress={joinBox} style={[s.btnPrimary,{marginTop:20,paddingVertical:18}]}>
+      {waitLeft>0&&joinState==='idle'&&<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',marginTop:20}}>
+        <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10}}>Getting {boxSsid} ready: {waitLeft} s</Text></View>}
+      {!(waitLeft>0&&joinState==='idle')&&joinState!=='looking'&&joinState!=='joining'&&<TouchableOpacity onPress={()=>{tries.current=0;joinBox();}} style={[s.btnPrimary,{marginTop:20,paddingVertical:18}]}>
         <Text style={[s.btnPrimaryTxt,{fontSize:18}]}>{joinState==='failed'?'Try again':'Connect'}</Text></TouchableOpacity>}
       {(joinState==='joining'||joinState==='looking')&&<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',marginTop:20}}>
         <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10,flex:1}}>{joinState==='joining'?'Tap Join when your iPhone asks.':'Joined. Looking for the box...'}</Text></View>}
