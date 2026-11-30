@@ -66,10 +66,11 @@ def test_names_and_password():
 def test_setup_flow():
     ws.NETWORKS[:] = [("Sharma Home", 80), ("Neighbour", 30)]
     st, info = req("/api/info")
-    assert st == 200 and info["camera_id"] == "home01" and not info["has_camera_account"] and info["camera_mac_known"]
+    # CAMERA_ACCOUNT_V2: the box already knows its camera account (vigilcam / the setup code)
+    assert st == 200 and info["camera_id"] == "home01" and info["has_camera_account"] and info["camera_mac_known"]
+    assert ws.load_env()["VIGIL_TAPO_USER"] == "vigilcam" and ws.load_env()["VIGIL_TAPO_PASS"] == "K7Q2M9XD"
     assert req("/api/networks")[1]["networks"][0]["ssid"] == "Sharma Home"
     assert req("/api/setup", {"code": "WRONG123", "ssid": "Sharma Home"})[0] == 403
-    assert req("/api/setup", {"code": "k7q2-m9xd", "ssid": "Sharma Home", "wifi_password": "x"})[0] == 400   # no camera account
     st, r = req("/api/setup", {"code": "k7q2-m9xd", "ssid": "Sharma Home", "wifi_password": "wrong",
                                "tapo_user": "vigil", "tapo_pass": "Cam-pass-123"})
     assert st == 200

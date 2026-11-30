@@ -52,7 +52,7 @@ def did(prefix):
 def reset():
     calls.clear()
     ws.NET.update(offline_since=None, level=0, hotspot_since=None, gone_checked=False, local_since=None,
-                  forced_until=0.0, ever_online=False)
+                  forced_until=0.0, ever_online=False, cant_join=False)
     ws.NET["retries_fixed"].clear()
     W.update(assoc=True, internet=True, gateway=True, saved=["LalsT"], visible=["LalsT"], clients=0, eth=False, hotspot_dead=False)
     if os.path.exists(ws.FLAG):
@@ -84,9 +84,23 @@ def test_wifi_down_escalates_then_reboots_once():
     # it rebooted 1 minute ago and is still down: repairs repeat, no second reboot for 20 minutes
     ws.NET.update(offline_since=None, level=0)
     got = [ws.tick(t) for t in range(1700, 1700 + 900, 15)]
-    assert "reboot" not in got and "driver reloaded" in got and "repairs again" in got
+    # STAY_CONNECTED_V1: still in range but not let in after the reboot: password changed -> setup Wi-Fi
+    assert "reboot" not in got and "driver reloaded" in got and "setup: cannot join saved wifi" in got
+    assert ws.NET["cant_join"]
+    ws.hotspot_off()
     W.update(assoc=True)
-    assert ws.tick(2700) == "internet" and ws.NET["level"] == 0
+    assert ws.tick(2700) == "internet" and ws.NET["level"] == 0 and not ws.NET["cant_join"]
+
+
+def test_password_changed_setup_comes_back_fast():
+    """STAY_CONNECTED_V1: once the box knows the saved Wi-Fi will not let it in, each look for it
+    is short and the setup Wi-Fi is back within about 2 minutes."""
+    reset()
+    W.update(assoc=False)
+    ws.NET.update(cant_join=True)
+    got = [ws.tick(t) for t in range(1000, 1000 + 120, 15)]
+    assert "setup: still cannot join" in got, got
+    assert got.index("setup: still cannot join") <= 7
 
 
 def test_never_stranded_in_setup_after_a_hiccup():
@@ -107,8 +121,11 @@ def test_moved_house_opens_setup_then_keeps_looking():
     W.update(clients=1)                            # someone is setting it up: stay
     assert ws.tick(20700) == "hotspot"
     W.update(clients=0)
-    assert ws.tick(20400) == "hotspot"             # stays up 10 minutes for the family
-    assert ws.tick(20700) == "left hotspot to look for saved Wi-Fi" and not os.path.exists(ws.FLAG)
+    assert ws.tick(20200) == "hotspot"             # stays up 4 minutes at a time
+    assert ws.tick(20300) == "left hotspot to look for saved Wi-Fi" and not os.path.exists(ws.FLAG)
+    # still not in range: the setup Wi-Fi is back about 20 s later
+    got = [ws.tick(t) for t in range(20315, 20400, 15)]
+    assert "setup: saved wifi not in range" in got, got
 
 
 def test_setup_needed():

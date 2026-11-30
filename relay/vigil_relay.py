@@ -43,6 +43,19 @@ def load_env(path=ENV_FILE):
     except OSError:
         pass
     cfg.update({k: v for k, v in os.environ.items() if k.startswith("VIGIL_")})
+    return default_camera_account(cfg)
+
+
+def default_camera_account(cfg):
+    """CAMERA_ACCOUNT_V2: every box knows its camera's account without being told: username
+    "vigilcam", password = the setup code on the card (letters and digits, capitals). The family
+    types those two into Tapo once (the app shows them), and nothing has to be sent to the box,
+    copied between phones, or set again after a power cut, a new Wi-Fi or a reinstall.
+    An account saved earlier (VIGIL_TAPO_USER/PASS) still wins."""
+    if not (cfg.get("VIGIL_TAPO_USER") and cfg.get("VIGIL_TAPO_PASS")) and not cfg.get("VIGIL_SOURCE_URL"):
+        code = "".join(ch for ch in cfg.get("VIGIL_SETUP_CODE", "") if ch.isalnum()).upper()
+        if len(code) >= 8:
+            cfg["VIGIL_TAPO_USER"], cfg["VIGIL_TAPO_PASS"], cfg["VIGIL_TAPO_DEFAULT"] = "vigilcam", code, "1"
     return cfg
 
 

@@ -38,6 +38,19 @@ def load_env(path=None):
                     cfg[k.strip()] = v.strip()
     except OSError:
         pass
+    return default_camera_account(cfg)
+
+
+def default_camera_account(cfg):
+    """CAMERA_ACCOUNT_V2: every box knows its camera's account without being told: username
+    "vigilcam", password = the setup code on the card (letters and digits, capitals). The family
+    types those two into Tapo once (the app shows them), and nothing has to be sent to the box,
+    copied between phones, or set again after a power cut, a new Wi-Fi or a reinstall.
+    An account saved earlier (VIGIL_TAPO_USER/PASS) still wins."""
+    if not (cfg.get("VIGIL_TAPO_USER") and cfg.get("VIGIL_TAPO_PASS")) and not cfg.get("VIGIL_SOURCE_URL"):
+        code = "".join(ch for ch in cfg.get("VIGIL_SETUP_CODE", "") if ch.isalnum()).upper()
+        if len(code) >= 8:
+            cfg["VIGIL_TAPO_USER"], cfg["VIGIL_TAPO_PASS"], cfg["VIGIL_TAPO_DEFAULT"] = "vigilcam", code, "1"
     return cfg
 
 
@@ -284,10 +297,11 @@ def try_join(ssid, pw):
 #    a phone is connected to it right now.
 REBOOT_FILE = os.environ.get("VIGIL_LAST_REBOOT", "/var/lib/vigil-relay/last_reboot")
 NET = {"offline_since": None, "level": 0, "hotspot_since": None, "retries_fixed": set(),
-       "gone_checked": False, "local_since": None, "forced_until": 0.0, "ever_online": False}
+       "gone_checked": False, "local_since": None, "forced_until": 0.0, "ever_online": False, "cant_join": False}
 OPEN_SETUP_FLAG = os.environ.get("VIGIL_OPEN_SETUP_FLAG", "/run/vigil-relay/open-setup")
 FORCED_S = 15 * 60          # OPEN_SETUP_V1: asked from the app: the setup Wi-Fi stays up this long
-STEP_ASIDE_S = 600          # with a saved Wi-Fi, the hotspot looks for it every 10 minutes (was 5)
+STEP_ASIDE_S = 240          # STAY_CONNECTED_V1: with a saved Wi-Fi, the hotspot looks for it every 4 minutes,
+                            # so a box comes back by itself within minutes when the Wi-Fi returns
 
 
 def default_gateway():
@@ -428,7 +442,9 @@ def tick(now=None):
         # update itself and be reached from home; the app opens setup again when it needs it.
         if (saved or wired()) and now - (NET["hotspot_since"] or now) >= STEP_ASIDE_S and not hotspot_clients():
             hotspot_off()                                       # step aside and look for the saved Wi-Fi
-            NET.update(hotspot_since=None, offline_since=now, level=0, gone_checked=False)
+            # check again 20 s from now (not 60): if the saved Wi-Fi is still not there, the setup
+            # Wi-Fi is back almost at once for anyone trying to join it
+            NET.update(hotspot_since=None, offline_since=now - 40, level=0, gone_checked=False)
             return "left hotspot to look for saved Wi-Fi"
         return "hotspot"
     if not saved and ready and wired():
@@ -453,7 +469,7 @@ def tick(now=None):
         if NET["offline_since"] and st == "internet":
             print("[net] back online after %.0f s" % (now - NET["offline_since"]), flush=True)
         if st == "internet":
-            NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True)
+            NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True, cant_join=False)
             ensure_dns(now)
             return st
         # "local": on a Wi-Fi whose internet is down. Usually the router's problem, so wait. But if this
@@ -477,6 +493,11 @@ def tick(now=None):
         if not saved_visible():
             open_setup("none of the saved Wi-Fi is in range")
             return "setup: saved wifi not in range"
+    # STAY_CONNECTED_V1: it already found that the saved Wi-Fi will not let it in (the password was
+    # changed): after a short try, put the setup Wi-Fi back at once so the family can give the new one
+    if NET.get("cant_join") and dur >= 90:
+        open_setup("the saved Wi-Fi still will not let the box join")
+        return "setup: still cannot join"
     if dur >= 600 and lv < 4:
         NET["level"] = 4
         if not saved_visible():
@@ -485,8 +506,11 @@ def tick(now=None):
         if may_reboot(now):
             do_reboot(now, "Wi-Fi down for 10 minutes")
             return "reboot"
-        NET.update(offline_since=now, level=0)                 # rebooted recently: start the repairs again
-        return "repairs again"
+        # STAY_CONNECTED_V1: in range, repaired, rebooted, and still not in: the Wi-Fi's password was
+        # most likely changed. Before, the box kept repairing forever and nobody could reach it.
+        NET["cant_join"] = True
+        open_setup("the saved Wi-Fi is in range but will not let the box join (password changed?)")
+        return "setup: cannot join saved wifi"
     if dur >= 300 and lv < 3:
         NET["level"] = 3
         print("[net] reloading the Wi-Fi driver", flush=True)

@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (10)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (11)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -855,7 +855,9 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const save=(patch:any)=>AsyncStorage.getItem(KEY).then(v=>AsyncStorage.setItem(KEY,JSON.stringify({...(v?JSON.parse(v):{}),camPass,...patch}))).catch(()=>{});
   const go=(n:BoxStep)=>{setErr(null);setLightTip(null);setHist(h=>[...h,n]);};
   const back=()=>{setErr(null);setLightTip(null);if(hist.length>1)setHist(h=>h.slice(0,-1));else onSkip();};
-  const choosePath=(p:'new'|'existing')=>{setPath(p);save({path:p});go(p==='new'?'tapo':'connect');};
+  // CAMERA_ACCOUNT_V2: both answers go through the Tapo screen: a new camera gets the full steps,
+  // a working one only the camera account check (vigilcam / the card's code), so the box always knows it.
+  const choosePath=(p:'new'|'existing')=>{setPath(p);save({path:p});go('tapo');};
   const boxWorking=!!relay?.box_online&&!['wifi_setup','needs_camera_account'].includes(relay?.state);
   // a box that is online: ask it (through VIGIL Cloud) to open its setup Wi-Fi for 15 minutes
   const openSetupOnBox=async()=>{
@@ -936,14 +938,15 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     }})();
     return()=>{alive=false;};
   },[cur]);
-  const needAccount=path==='existing'&&!!box&&(!box.has_camera_account||otherAcct);
+  const needAccount=!!box&&otherAcct;      // only when someone says the camera has a different account
   const send=async()=>{
     setBusy(true);setErr(null);
     const body:any={code:boxPw,ssid:ssid.trim(),wifi_password:wpw};
-    if(path==='new'){body.tapo_user=CAM_USER;body.tapo_pass=camPass;}            // the account we gave them for Tapo
-    else if(needAccount){
+    if(needAccount){
       if(tUser.trim().length<1||!tPass){setBusy(false);setErr('Type the camera account from the Tapo app.');return;}
-      body.tapo_user=tUser.trim();body.tapo_pass=tPass;}                            // otherwise the box keeps its own
+      body.tapo_user=tUser.trim();body.tapo_pass=tPass;}
+    else if(boxPw.length>=8&&(path==='new'||(box&&!box.has_camera_account))){
+      body.tapo_user=CAM_USER;body.tapo_pass=boxPw;}                                // vigilcam / the card's code
     if(!body.ssid&&!(box?.known_wifi||[]).length){setBusy(false);setErr('Choose the home Wi-Fi.');return;}
     try{
       await axios.post(`${BOX_URL}/api/setup`,body,{timeout:8000});
@@ -1010,12 +1013,14 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
           <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Plug the box in near the Wi-Fi router, and the camera where it will watch.</Text>
           <Text style={{color:C.sub,fontSize:14,marginTop:6,lineHeight:20}}>Wait about 2 minutes for the box to start. Put the camera high in a corner, seeing the floor wall to wall.</Text>
         </View>
+        <Choice title="It worked before" sub="The Wi-Fi went out, its password changed, or it moved. Only the Wi-Fi is needed again."
+          onPress={()=>{setPath('existing');save({path:'existing'});go('connect');}}/>
       </>)}
     </>);
     case 'light':return(<>
       <View style={{alignItems:'center',marginTop:6,height:140,justifyContent:'center'}}><Turntable amount={12}><BoxArt size={140} led="double"/></Turntable></View>
       <Title t="What is the box's light doing?" sub="The small light on the lid. Watch it for a few seconds."/>
-      <Choice led="double" title="Two blinks, then a pause" sub="Ready to set up." onPress={()=>go('camera')}/>
+      <Choice led="double" title="Two blinks, then a pause" sub="Ready to set up." onPress={()=>hist[hist.length-2]==='connect'?back():go('camera')}/>
       <Choice led="steady" title="On, not blinking" sub="It is already online." onPress={()=>{
         if(boxWorking){setLiveS(0);go('live');}
         else setLightTip('VIGIL has not heard from this box yet. Wait one more minute, then check the light again. If it stays on and VIGIL still does not hear from it, unplug the box for 10 seconds and plug it back in.');}}/>
@@ -1028,24 +1033,29 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     case 'camera':return(<>
       <View style={{alignItems:'center',marginTop:6,height:130,justifyContent:'center'}}><Turntable amount={16}><CamArt size={96}/></Turntable></View>
       <Title t="Is the camera already working?" sub="Open the Tapo app on any phone in this home."/>
-      <Choice title="Yes, Tapo shows its picture" sub="It is already on this home's Wi-Fi. No Tapo steps needed." onPress={()=>choosePath('existing')}/>
+      <Choice title="Yes, Tapo shows its picture" sub="It is already on this home's Wi-Fi. Only one quick check in Tapo." onPress={()=>choosePath('existing')}/>
       <Choice title="No, it is new or not set up" sub="About 5 minutes in the Tapo app, then back here." onPress={()=>choosePath('new')}/>
       <Text style={{color:C.muted,fontSize:13,marginTop:14,lineHeight:19,textAlign:'center'}}>Moved to a new house or router? The camera needs the new Wi-Fi too: in Tapo, remove it and add it again, then choose "No".</Text>
     </>);
     case 'tapo':return(<>
       <View style={{alignItems:'center',marginTop:6,height:120,justifyContent:'center'}}><Turntable amount={16}><CamArt size={90}/></Turntable></View>
-      <Title t="Put the camera on Wi-Fi" sub="The camera's maker lets only its own app do this. About 5 minutes, then you are back here."/>
+      {path==='existing'
+        ?<Title t="Check the camera account" sub="One setting in Tapo lets the VIGIL box see the camera. About a minute."/>
+        :<Title t="Put the camera on Wi-Fi" sub="The camera's maker lets only its own app do this. About 5 minutes, then you are back here."/>}
+      {path!=='existing'&&<>
       <Step n={1}><P>Install <B>Tapo</B> and create a Tapo account.</P>
         <TouchableOpacity onPress={()=>Linking.openURL(TAPO_APP)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Get Tapo</Text></TouchableOpacity></Step>
-      <Step n={2}><P>Tap <B>+</B>, add the camera, and connect it to this home's Wi-Fi (the same one the VIGIL box will use).</P></Step>
-      <Step n={3}><P>Open the camera, tap the gear, then <B>Advanced Settings, Camera Account</B>. Use exactly these:</P>
+      <Step n={2}><P>Tap <B>+</B>, add the camera, and connect it to this home's Wi-Fi (the same one the VIGIL box will use, on 2.4 GHz if Tapo asks).</P></Step>
+      </>}
+      <Step n={path==='existing'?1:3}><P>Open the camera in Tapo, tap the gear, then <B>Advanced Settings, Camera Account</B>. Use exactly these:</P>
         <Field label="Username" value={CAM_USER}/>
-        <Field label="Password" value={camPass}/></Step>
-      <Step n={4}><P>In Tapo: <B>Me, Third-Party Services, Third-Party Compatibility</B>: on.</P></Step>
+        {boxPw.length>=8?<Field label="Password" value={boxPw}/>
+          :<Text style={{color:C.sub,fontSize:14,marginTop:8,lineHeight:20}}>Password: the 8 letters and numbers of the setup code on the card, in capitals, without the dash.</Text>}</Step>
+      <Step n={path==='existing'?2:4}><P>In Tapo: <B>Me</B>, then <B>Tapo Lab</B> (older Tapo: <B>Third-Party Services</B>), then <B>Third-Party Compatibility</B>: on.</P></Step>
       <TouchableOpacity onPress={()=>{setTapoDone(!tapoDone);save({tapoDone:!tapoDone});}} style={[s.card,{marginTop:20,flexDirection:'row',alignItems:'center',borderWidth:2,borderColor:tapoDone?C.green:'transparent'}]}>
         <View style={{width:26,height:26,borderRadius:8,borderWidth:2,borderColor:tapoDone?C.green:C.muted,backgroundColor:tapoDone?C.green:'transparent',alignItems:'center',justifyContent:'center'}}>
           {tapoDone&&<Text style={{color:'#000',fontWeight:'700'}}>{'✓'}</Text>}</View>
-        <Text style={{color:C.text,fontSize:16,marginLeft:12,flex:1}}>Tapo shows the camera's picture, and I typed the camera account</Text>
+        <Text style={{color:C.text,fontSize:16,marginLeft:12,flex:1}}>{path==='existing'?'I set the camera account':"Tapo shows the camera's picture, and I set the camera account"}</Text>
       </TouchableOpacity>
     </>);
     case 'connect':return(<>
@@ -1068,6 +1078,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       {!!joinMsg&&<Text style={{color:C.orange,fontSize:15,marginTop:14,lineHeight:21,textAlign:'center'}}>{joinMsg}</Text>}
       {joinState==='failed'&&(<View style={[s.card,{marginTop:18}]}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>If it does not connect</Text>
+        <TouchableOpacity onPress={()=>go('light')} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>What is the box's light doing?</Text></TouchableOpacity>
         <Step n={1}><P>Is the box's light blinking <B>twice, then a pause</B>? If not, its setup Wi-Fi is not open yet: wait 2 minutes after plugging it in{boxWorking?', or go Back and choose "Move it to a different Wi-Fi"':''}.</P></Step>
         <Step n={2}><P>Join it yourself: <B>Settings, Wi-Fi</B>, choose this network, type the password, then come back to VIGIL.</P>
           <Field label="Wi-Fi" value={boxSsid}/>
@@ -1103,7 +1114,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       </>}
       {needAccount&&<View style={[s.card,{marginTop:16}]}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>The camera's account</Text>
-        <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>{otherAcct?'':"This box has not been given the camera's account yet. "} In Tapo: the camera, the gear, <Text style={{color:C.text,fontWeight:'700'}}>Advanced Settings, Camera Account</Text>. Type the same username and password here.</Text>
+        <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>Type the camera account this camera already has (Tapo: the camera, the gear, <Text style={{color:C.text,fontWeight:'700'}}>Advanced Settings, Camera Account</Text>).</Text>
         <TextInput value={tUser} onChangeText={setTUser} placeholder="Camera account username" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false}
           style={{color:C.text,fontSize:17,padding:14,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border,marginTop:10}}/>
         <TextInput value={tPass} onChangeText={setTPass} placeholder="Camera account password" placeholderTextColor={C.muted} secureTextEntry autoCapitalize="none" autoCorrect={false}
@@ -1111,8 +1122,8 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
         <TouchableOpacity onPress={()=>{setPath('new');save({path:'new'});go('tapo');}} style={{paddingTop:12}}>
           <Text style={{color:C.blue,fontSize:14}}>No camera account yet? Show me how</Text></TouchableOpacity>
       </View>}
-      {path==='existing'&&!!box?.has_camera_account&&!otherAcct&&<TouchableOpacity onPress={()=>setOtherAcct(true)} style={{paddingTop:14,alignSelf:'center'}}>
-        <Text style={{color:C.sub,fontSize:13}}>Different camera from before? Type its camera account</Text></TouchableOpacity>}
+      {!otherAcct&&<TouchableOpacity onPress={()=>setOtherAcct(true)} style={{paddingTop:14,alignSelf:'center'}}>
+        <Text style={{color:C.muted,fontSize:13}}>The camera has a different camera account</Text></TouchableOpacity>}
       <TouchableOpacity disabled={busy||!ssid} onPress={send} style={[s.btnPrimary,{marginTop:18,paddingVertical:18,opacity:busy||!ssid?0.5:1}]}>
         {busy?<ActivityIndicator color="#000"/>:<Text style={[s.btnPrimaryTxt,{fontSize:18}]}>Connect the box</Text>}</TouchableOpacity>
     </Animated.View>);
@@ -1148,7 +1159,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const ORDER:BoxStep[]=['start','light','camera','tapo','connect','wifi','live'];
   const pos=Math.max(0,ORDER.indexOf(cur));
   const primary=():{label:string;on:()=>void;ok:boolean}|null=>{
-    if(cur==='start')return boxWorking?null:{label:'Continue',on:()=>go('light'),ok:true};
+    if(cur==='start')return boxWorking?null:{label:'Set up the box and camera',on:()=>go('camera'),ok:true};
     if(cur==='tapo')return {label:'Continue',on:()=>go('connect'),ok:tapoDone};
     if(cur==='connect'&&box)return {label:'Continue',on:()=>go('wifi'),ok:true};
     if(cur==='live')return {label:done?'Continue':'Connecting...',on:onDone,ok:done};

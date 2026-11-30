@@ -72,7 +72,8 @@ CAM=$(get VIGIL_CAMERA_ID); CODE=$(get VIGIL_SETUP_CODE | tr -cd 'A-Za-z0-9')
 [ -n "$CAM" ] && ok "camera: $CAM (setup Wi-Fi VIGIL-$CAM)" || bad "no camera settings in $ENV"
 [ ${#CODE} -ge 8 ] && ok "setup code saved (Wi-Fi password ${CODE:0:2}......)" || bad "no setup code: the setup Wi-Fi would use 'vigilsetup'. Add VIGIL_SETUP_CODE=<card code> to $ENV"
 [ -n "$(get VIGIL_CLOUD_HOST)" ] && [ -n "$(get VIGIL_STREAM_PASS)" ] && ok "cloud address and key saved" || bad "cloud settings missing in $ENV"
-[ -n "$(get VIGIL_TAPO_USER)" ] && ok "camera account saved" || warn "no camera account yet: the family sets it in the app (Tapo steps)"
+if [ -n "$(get VIGIL_TAPO_USER)" ]; then ok "camera account saved ($(get VIGIL_TAPO_USER))"
+else ok "camera account: vigilcam / the setup code (in Tapo: camera > gear > Advanced Settings > Camera Account)"; fi
 
 echo "== Always on"
 for u in vigil-relay vigil-wifi-setup vigil-update.timer vigil-weekly-reboot.timer; do
