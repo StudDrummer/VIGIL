@@ -1028,6 +1028,12 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
           <LedDot mode="steady"/><View style={{flex:1,marginLeft:14}}>
             <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>This box is working now</Text>
             <Text style={{color:C.sub,fontSize:14,marginTop:3}}>{relay?.wifi?`On ${relay.wifi}`:'Online'}{relay?.state==='sending'?', sending video to VIGIL':relay?.state==='no_camera'?', but it cannot find the camera':''}</Text></View></View>
+        {/* HEALTH_V1 */}
+        {(relay?.power_low||(relay?.temp_c??0)>=75)&&<View style={[s.card,{marginTop:12,borderWidth:1,borderColor:C.orange+'66'}]}>
+          <Text style={{color:C.orange,fontSize:15,fontWeight:'700'}}>{relay?.power_low?'The box is not getting enough power':'The box is running hot'}</Text>
+          <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>{relay?.power_low
+            ?'Weak power makes its Wi-Fi drop. Use a 5 V 2.5 A power supply (the official Raspberry Pi one) and a short, thick cable.'
+            :`It is at ${relay?.temp_c} C. Move it out of any cupboard or sunlight, with space around it.`}</Text></View>}
         <Text style={{color:C.sub,fontSize:15,marginTop:18,fontWeight:'600'}}>What do you want to do?</Text>
         <Choice title="Move it to a different Wi-Fi" sub="New router, new house, or a better network." onPress={()=>{setPath('existing');save({path:'existing'});openSetupOnBox();go('connect');}}/>
         <Choice title="Use it with a new camera" sub="The camera was replaced, or never worked." onPress={()=>{openSetupOnBox();go('camera');}}/>

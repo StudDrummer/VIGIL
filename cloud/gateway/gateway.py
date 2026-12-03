@@ -631,7 +631,8 @@ def relay_status_post(site_id):
     if not s_ or not want or not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), want):
         return jsonify({"status": "error"}), 403
     body = request.get_json(silent=True) or {}
-    _RELAY[site_id] = {k: body.get(k) for k in ("state", "camera", "mode", "wifi", "signal_dbm", "version", "code")}
+    _RELAY[site_id] = {k: body.get(k) for k in ("state", "camera", "mode", "wifi", "signal_dbm", "version", "code",
+                                                 "power_low_now", "power_low_since_boot", "temp_c")}   # HEALTH_V1
     _RELAY[site_id]["at"] = time.time()
     ask = _RELAY_CMD.pop(site_id, None)            # OPEN_SETUP_V1: delivered once, with the box's next report
     open_setup = bool(ask and time.time() - ask < 900)
@@ -801,6 +802,7 @@ def relay_status_get(site_id):
                     "box_wifi_name": "VIGIL-%s" % site_id, "setup_requested": site_id in _RELAY_CMD,
                     "state": r.get("state"), "camera": r.get("camera"), "wifi": r.get("wifi"),
                     "signal_dbm": r.get("signal_dbm"), "code": r.get("code"),
+                    "power_low": bool(r.get("power_low_now") or r.get("power_low_since_boot")), "temp_c": r.get("temp_c"),
                     "site_online": bool(st.get("online"))})
 
 

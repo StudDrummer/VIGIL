@@ -44,7 +44,8 @@ cd "$SRC"
 git fetch -q --depth 10 origin "$BRANCH" 2>/dev/null || { say "GitHub not reachable; will try later"; exit 0; }
 NEW=$(git rev-parse FETCH_HEAD)
 OLD=$(cat "$DST/VERSION" 2>/dev/null || echo none)
-[ "$NEW" = "$OLD" ] && { [ -t 1 ] && say "up to date (${NEW:0:7})"; exit 0; }
+harden() { [ -f "$SRC/relay/harden.sh" ] && bash "$SRC/relay/harden.sh" --auto >/dev/null 2>&1 || true; }   # HARDEN_V1
+[ "$NEW" = "$OLD" ] && { [ -t 1 ] && say "up to date (${NEW:0:7})"; harden; exit 0; }
 [ "$NEW" = "$(cat "$STATE/bad_version" 2>/dev/null)" ] && { say "${NEW:0:7} failed here before; waiting for a newer one"; exit 0; }
 git reset -q --hard "$NEW"
 python3 -m py_compile relay/vigil_relay.py relay/wifi_setup.py || { echo "$NEW" > "$STATE/bad_version"; say "new code does not compile; kept the old"; exit 0; }
@@ -70,5 +71,6 @@ if ! systemctl is-active -q vigil-relay || [ "$R1" -gt "$R0" ]; then
   exit 1
 fi
 say "running ${NEW:0:7}"
+harden
 exit 0
 }

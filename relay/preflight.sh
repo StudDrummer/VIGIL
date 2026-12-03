@@ -83,6 +83,9 @@ T=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
 if [ -z "$T" ] || [ "$T" = "0x0" ]; then ok "power supply fine"
 elif [ $(( T & 0x5 )) -ne 0 ]; then bad "power too low RIGHT NOW ($T): Wi-Fi drops like this. Use a 5 V 2.5 A supply and a short thick cable"
 else warn "power dipped too low at some point since it started ($T), fine now. A 5 V 2.5 A supply avoids it"; fi
+[ -f /etc/systemd/system.conf.d/vigil-watchdog.conf ] && [ -f /etc/NetworkManager/conf.d/vigil-wifi-powersave.conf ] \
+  && ok "hardened: watchdog, logs in memory, Wi-Fi power saving off, programs restart forever" \
+  || bad "not hardened yet: sudo bash $HERE/harden.sh"
 rfkill list wifi 2>/dev/null | grep -q "blocked: yes" && bad "Wi-Fi is switched off (rfkill): sudo raspi-config nonint do_wifi_country US" || ok "Wi-Fi radio on"
 C=$(raspi-config nonint get_wifi_country 2>/dev/null || iw reg get | awk '/country/{print $2; exit}' | tr -d :)
 [ -n "$C" ] && [ "$C" != "00" ] && ok "Wi-Fi country: $C" || warn "Wi-Fi country not set: sudo raspi-config nonint do_wifi_country IN"

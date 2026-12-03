@@ -127,6 +127,27 @@ class Light:
                 self._set(True); time.sleep(p[0]); self._set(False); time.sleep(p[1])
 
 
+def box_health():
+    """HEALTH_V1: power and temperature go to the cloud with every report, so a weak charger or a box
+    cooking in a cupboard shows up at home before it causes Wi-Fi drops."""
+    out = {}
+    for p in ("/sys/devices/platform/soc/soc:firmware/get_throttled", "/sys/devices/platform/soc/soc:firmware/raspberrypi-hwmon/throttled"):
+        try:
+            with open(p) as f:
+                v = int(f.read().strip(), 16)
+            out["power_low_now"] = bool(v & 0x1)
+            out["power_low_since_boot"] = bool(v & 0x10000)
+            break
+        except (OSError, ValueError):
+            pass
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            out["temp_c"] = round(int(f.read()) / 1000.0)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 _REPORT = {"last": 0.0, "state": None}
 OPEN_SETUP_FLAG = "/run/vigil-relay/open-setup"
 ADD_WIFI_FILE = "/run/vigil-relay/add-wifi.json"
@@ -171,7 +192,8 @@ def report(kw):
             import urllib.request
             ssid, sig = wifi_info()
             body = json.dumps({"state": kw.get("state"), "camera": kw.get("camera"), "mode": kw.get("mode"),
-                               "wifi": ssid, "signal_dbm": sig, "version": 2, "code": code_version()}).encode()
+                               "wifi": ssid, "signal_dbm": sig, "version": 2, "code": code_version(),
+                               **box_health()}).encode()
             req = urllib.request.Request("https://%s/relay/%s/status" % (host, cam), data=body,
                                          headers={"Content-Type": "application/json", "X-Relay-Key": key})
             reply = urllib.request.urlopen(req, timeout=8).read()
