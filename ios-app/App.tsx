@@ -22,6 +22,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import { Share, Linking, NativeModules,
   ActivityIndicator,
   Alert,
+  ActionSheetIOS,
   Animated,
   AppState,
   AppStateStatus,
@@ -64,7 +65,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (16)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (17)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -72,6 +73,7 @@ const FALLBACK_URL  = `http://${DEFAULT_IP}:${DEFAULT_PORT}`;
 
 const SK_ONBOARDING = '@vigil_onboarding_v1';
 const SK_WATCH_OWNER = '@vigil_watch_owner_v1';   // HOME_PEOPLE_V2: whose watch this phone syncs
+const SK_WATCH_SITE  = '@vigil_watch_site_v1';    // WATCH_SITE_V1: and on which camera that person lives
 const SK_PROFILE    = '@vigil_profile_v1';
 const SK_SERVER     = '@vigil_server_v1';
 
@@ -90,6 +92,26 @@ type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolea
   video_locked?:boolean;plan?:string;plan_until?:string|null};   // PRIVACY_LOCK_V1, PLAN_V1
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
 type CloudCfg  = {gateway:string;token:string;email:string;sites:CloudSite[];siteId:string};
+
+// CAMERA_PICKER_V1: one tap to choose another camera from wherever its settings are open
+function pickCamera(cfg:CloudCfg,onPick:(id:string)=>void){
+  const list=cfg.sites;
+  const opts=[...list.map(x=>(x.id===cfg.siteId?'\u2713 ':'')+x.name+(x.home&&x.home!==x.name?` (${x.home})`:'')),'Cancel'];
+  ActionSheetIOS.showActionSheetWithOptions({options:opts,cancelButtonIndex:opts.length-1,title:'Choose a camera'},
+    i=>{if(i<list.length&&list[i].id!==cfg.siteId)onPick(list[i].id);});
+}
+function CameraPickerButton({cfg,onPick}:{cfg:CloudCfg|null;onPick:(id:string)=>void}){
+  if(!cfg||cfg.sites.length<2)return null;
+  const cur=cfg.sites.find(x=>x.id===cfg.siteId);
+  return(<TouchableOpacity onPress={()=>pickCamera(cfg,onPick)} accessibilityRole="button" accessibilityLabel="Choose a camera"
+    style={{flexDirection:'row',alignItems:'center',alignSelf:'flex-start',marginTop:8,paddingHorizontal:12,paddingVertical:7,borderRadius:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}}>
+    <Text style={{color:C.text,fontSize:14,fontWeight:'600'}}>{cur?.name||cfg.siteId}</Text>
+    <Text style={{color:C.muted,fontSize:12,marginLeft:6}}>{'\u25BE'}</Text></TouchableOpacity>);
+}
+
+// SWITCH_FAST_V1: what each camera last showed, so switching cameras shows it at once while fresh
+// numbers load (it took about 8 s: the camera check, then the people, then their day, one after another)
+const SITE_CACHE:{[site:string]:{persons?:any[];personToday?:any;alerts?:any[]}}={};
 
 // REPORT_PROBLEM_V1: the last app errors are kept (in memory and, for a crash, on the phone) and go
 // with "Report a problem"; a crash is sent by itself the next time the app opens.
@@ -551,6 +573,94 @@ function AlertsOnCard({cfg}:{cfg:CloudCfg}){
     </View>);
 }
 
+// COPY_PEOPLE_V2: bring people from another camera, choosing who. It asks first whether the two
+// cameras are in the same home (then they show together on Today), lists everyone on the other camera
+// with a tick each, and reports exactly who was added, who was already there and who could not be, and why.
+function CopyPeopleSheet({cfg,onClose,onDone}:{cfg:CloudCfg;onClose:()=>void;onDone?:()=>void}){
+  const target=cfg.sites.find(x=>x.id===cfg.siteId);
+  const others=cfg.sites.filter(x=>x.id!==cfg.siteId);
+  const sameHomeFirst=others.find(o=>!!o.home&&o.home===target?.home);
+  const [src,setSrc]=useState<CloudSite|undefined>(sameHomeFirst||others[0]);
+  const [people,setPeople]=useState<{name:string;resident:boolean;away:boolean}[]|null>(null);
+  const [pick,setPick]=useState<{[n:string]:boolean}>({});
+  const [sameHome,setSameHome]=useState<boolean|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState<string|null>(null);
+  const [res,setRes]=useState<{added:string[];already:string[];failed:{name:string;reason:string}[]}|null>(null);
+  const h={timeout:20000,headers:{'X-VIGIL-Key':cfg.token}};
+  useEffect(()=>{
+    if(!src)return;setPeople(null);setErr(null);
+    setSameHome(!!src.home&&src.home===target?.home?true:null);
+    axios.get(`${cloudSiteUrl(cfg,src.id)}/persons`,h).then(r=>{
+      const l=(Array.isArray(r.data)?r.data:[]).filter((p:any)=>!!(p.name||'').trim())
+        .map((p:any)=>({name:String(p.name).trim(),resident:!!p.is_resident,away:!!p.away}));
+      setPeople(l);setPick(Object.fromEntries(l.map((p:any)=>[p.name,true])));
+    }).catch(()=>{setPeople([]);setErr(`Could not reach ${src.name}. It may be offline.`);});
+  },[src?.id]);
+  const chosen=Object.keys(pick).filter(k=>pick[k]);
+  const go=async()=>{
+    if(!src)return;setBusy(true);setErr(null);
+    try{
+      if(sameHome){await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/settings`,{home:src.home||src.name},h);
+        if(!src.home)await axios.post(`${cfg.gateway}/auth/site/${src.id}/settings`,{home:src.name},h).catch(()=>{});}
+      const r=await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/copy-people`,{from:src.id,names:chosen},{...h,timeout:90000});
+      setRes({added:r.data?.added||[],already:r.data?.already_there||[],failed:r.data?.failed||[]});onDone?.();
+    }catch(e:any){setErr(e?.response?.data?.reason||'Could not copy. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
+  const Row=({t,on,onPress,sub}:{t:string;on:boolean;onPress:()=>void;sub?:string})=>(
+    <TouchableOpacity onPress={onPress} style={{flexDirection:'row',alignItems:'center',paddingVertical:12,borderTopWidth:1,borderTopColor:C.hair}}>
+      <View style={{width:24,height:24,borderRadius:7,borderWidth:2,borderColor:on?C.green:C.muted,backgroundColor:on?C.green:'transparent',alignItems:'center',justifyContent:'center',marginRight:12}}>
+        {on&&<Text style={{color:'#000',fontWeight:'800',fontSize:13}}>{'✓'}</Text>}</View>
+      <View style={{flex:1}}><Text style={{color:C.text,fontSize:16}}>{t}</Text>{!!sub&&<Text style={{color:C.muted,fontSize:12,marginTop:2}}>{sub}</Text>}</View>
+    </TouchableOpacity>);
+  return(
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={{flex:1,backgroundColor:'rgba(0,0,0,0.55)',justifyContent:'flex-end'}}>
+        <ScrollView style={{maxHeight:'90%',flexGrow:0,backgroundColor:C.card,borderTopLeftRadius:22,borderTopRightRadius:22}} contentContainerStyle={{padding:20,paddingBottom:36}}>
+          <View style={{width:40,height:5,borderRadius:3,backgroundColor:C.fill,alignSelf:'center',marginBottom:14}}/>
+          {res?<>
+            <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Done</Text>
+            {res.added.length>0&&<Text style={{color:C.text,fontSize:15,marginTop:12,lineHeight:22}}>Added to {target?.name}: <Text style={{fontWeight:'700'}}>{res.added.join(', ')}</Text></Text>}
+            {res.already.length>0&&<Text style={{color:C.sub,fontSize:15,marginTop:8,lineHeight:22}}>Already there: {res.already.join(', ')}</Text>}
+            {res.failed.map(f=><Text key={f.name} style={{color:C.orange,fontSize:15,marginTop:8,lineHeight:22}}>Could not add {f.name}: {f.reason}</Text>)}
+            {!res.added.length&&!res.already.length&&!res.failed.length&&<Text style={{color:C.sub,fontSize:15,marginTop:12}}>Nobody was chosen.</Text>}
+            <Text style={{color:C.muted,fontSize:13,marginTop:12,lineHeight:19}}>Each person's photo comes along, and VIGIL keeps learning how they look on this camera.</Text>
+            <TouchableOpacity onPress={onClose} style={[s.btnPrimary,{marginTop:18}]}><Text style={s.btnPrimaryTxt}>Close</Text></TouchableOpacity>
+          </>:<>
+            <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Same people as another camera</Text>
+            <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>For {target?.name}. Choose who VIGIL should know on this camera.</Text>
+            {others.length>1&&<ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginTop:14}}>
+              {others.map(o=>(<TouchableOpacity key={o.id} onPress={()=>setSrc(o)} style={{paddingHorizontal:14,paddingVertical:8,borderRadius:18,marginRight:8,
+                backgroundColor:src?.id===o.id?C.green:C.bg,borderWidth:1,borderColor:src?.id===o.id?C.green:C.border}}>
+                <Text style={{color:src?.id===o.id?'#000':C.text,fontWeight:'600'}}>{o.name}</Text></TouchableOpacity>))}
+            </ScrollView>}
+            {!!src&&<>
+              <Text style={{color:C.text,fontSize:16,fontWeight:'700',marginTop:18}}>Is {target?.name} in the same home as {src.name}?</Text>
+              <Text style={{color:C.muted,fontSize:13,marginTop:3,lineHeight:18}}>Same home: the two cameras show together on Today, as rooms of one home.</Text>
+              <View style={{flexDirection:'row',gap:10,marginTop:10}}>
+                {([[true,'Same home'],[false,'A different home']] as const).map(([v,l])=>(
+                  <TouchableOpacity key={l} onPress={()=>setSameHome(v)} style={{flex:1,paddingVertical:11,borderRadius:12,alignItems:'center',
+                    backgroundColor:sameHome===v?C.green:C.bg,borderWidth:1,borderColor:sameHome===v?C.green:C.border}}>
+                    <Text style={{color:sameHome===v?'#000':C.text,fontWeight:'700'}}>{l}</Text></TouchableOpacity>))}
+              </View>
+              <Text style={{color:C.text,fontSize:16,fontWeight:'700',marginTop:20}}>Who should VIGIL know here?</Text>
+              {people===null?<ActivityIndicator color={C.green} style={{marginTop:14}}/>:people.length===0&&!err
+                ?<Text style={{color:C.sub,fontSize:14,marginTop:10}}>Nobody has been added on {src.name} yet.</Text>
+                :people.map(p=><Row key={p.name} t={p.name} on={!!pick[p.name]} onPress={()=>setPick(q=>({...q,[p.name]:!q[p.name]}))}
+                  sub={[p.resident?'Lives there':'',p.away?'Away right now':''].filter(Boolean).join(', ')||undefined}/>)}
+            </>}
+            {!!err&&<Text style={{color:C.red,fontSize:14,marginTop:12}}>{err}</Text>}
+            <TouchableOpacity disabled={busy||!src||sameHome===null||!chosen.length} onPress={go}
+              style={[s.btnPrimary,{marginTop:20,opacity:busy||!src||sameHome===null||!chosen.length?0.5:1}]}>
+              {busy?<ActivityIndicator color="#000"/>:<Text style={s.btnPrimaryTxt}>{sameHome===null?'Answer the question above':`Add ${chosen.length} ${chosen.length===1?'person':'people'}`}</Text>}</TouchableOpacity>
+            <TouchableOpacity onPress={onClose} style={{alignSelf:'center',marginTop:14}}><Text style={{color:C.sub,fontSize:15}}>Not now</Text></TouchableOpacity>
+          </>}
+        </ScrollView>
+      </View>
+    </Modal>);
+}
+
 // SITE_NAMES_V1 / COPY_PEOPLE_V1: name a camera, put it in a home with others,
 // and copy the same people from another camera.
 function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;onClose:()=>void;onSaved:(sites:CloudSite[])=>void}){
@@ -559,6 +669,7 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState<string|null>(null);
   const [locked,setLocked]=useState(!!site.video_locked);                    // PRIVACY_LOCK_V1
+  const [copyOpen,setCopyOpen]=useState(false);                               // COPY_PEOPLE_V2
   const [views,setViews]=useState<{at:string;name:string}[]|null>(null);    // VIEW_LOG_V1
   useEffect(()=>{axios.get(`${cfg.gateway}/auth/site/${site.id}/views`,{timeout:10000,headers:{'X-VIGIL-Key':cfg.token}})
     .then(r=>setViews(r.data?.views||[])).catch(()=>setViews([]));},[cfg.gateway,cfg.token,site.id]);
@@ -606,10 +717,10 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
           <Text style={{color:C.muted,fontSize:12,marginTop:8,lineHeight:17}}>Cameras with the same home are shown together.</Text>
           {others.length>0&&(<>
             <Text style={{color:C.sub,fontSize:14,marginTop:18,fontWeight:'600'}}>Same people as another camera</Text>
-            {others.map(o=>(
-              <TouchableOpacity key={o.id} disabled={busy} onPress={()=>copy(o)} style={{paddingVertical:10}}>
-                <Text style={{color:C.blue,fontSize:16}}>Copy everyone from {o.name}</Text></TouchableOpacity>))}
+            <TouchableOpacity disabled={busy} onPress={()=>setCopyOpen(true)} style={{paddingVertical:10}}>
+              <Text style={{color:C.blue,fontSize:16}}>Choose people from another camera</Text></TouchableOpacity>
           </>)}
+          {copyOpen&&<CopyPeopleSheet cfg={{...cfg,siteId:site.id}} onClose={()=>setCopyOpen(false)}/>}
           <Text style={{color:C.sub,fontSize:14,marginTop:18,fontWeight:'600'}}>Privacy</Text>
           <View style={{flexDirection:'row',alignItems:'center',marginTop:8}}>
             <View style={{flex:1,paddingRight:12}}>
@@ -849,7 +960,7 @@ const HOTSPOT_ERR:{[k:string]:string}={
   '14':"Keep VIGIL open on screen while it joins the box.",
   '16':"This iPhone is not allowed to join Wi-Fi from apps (Screen Time or a work profile). Use Settings, as below.",
   '17':"This iPhone is not allowed to join Wi-Fi from apps. Use Settings, as below."};
-function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>void}){
+function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>void;onSwitch?:(id:string)=>void}){
   const [hist,setHist]=useState<BoxStep[]>(['start']);
   const cur=hist[hist.length-1];
   const [path,setPath]=useState<'new'|'existing'|null>(null);     // is the camera new, or already working in Tapo?
@@ -875,6 +986,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const [svPw,setSvPw]=useState('');
   const [svDone,setSvDone]=useState('');
   const [locMsg,setLocMsg]=useState('');
+  const [copyOpen,setCopyOpen]=useState(false);     // COPY_PEOPLE_V2
   const [relay,setRelay]=useState<any>(null);
   const [first,setFirst]=useState<string|null>(null);
   const [done,setDone]=useState(false);
@@ -1237,6 +1349,11 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
           {first?<Image source={{uri:`data:image/jpeg;base64,${first}`}} style={{width:'100%',height:'100%'}} resizeMode="cover"/>
             :<View style={{flex:1,alignItems:'center',justifyContent:'center'}}><ActivityIndicator color={C.green}/></View>}
         </Animated.View>
+        {cfg.sites.length>1&&<TouchableOpacity onPress={()=>setCopyOpen(true)} style={[s.card,{marginTop:16,flexDirection:'row',alignItems:'center'}]}>
+          <View style={{flex:1}}><Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>Who lives here?</Text>
+            <Text style={{color:C.sub,fontSize:13,marginTop:3}}>Bring people over from your other cameras, choosing who.</Text></View>
+          <Glyph name="chevron" color={C.muted} size={14}/></TouchableOpacity>}
+        {copyOpen&&<CopyPeopleSheet cfg={cfg} onClose={()=>setCopyOpen(false)}/>}
       </>):(<>
         <View style={{flexDirection:'row',alignItems:'flex-end',justifyContent:'center',gap:18,marginTop:6,height:150}}>
           <Turntable amount={10}><BoxArt size={120} led={boxOk?(camOk?'steady':'slow'):'double'}/></Turntable>
@@ -1273,7 +1390,11 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingTop:8}}>
         <TouchableOpacity disabled={cur==='live'} onPress={back} hitSlop={{top:12,bottom:12,left:12,right:12}} accessibilityRole="button" style={{minWidth:60}}>
           <Text style={{color:C.blue,fontSize:17}}>{cur==='live'?'':hist.length>1?'‹ Back':'Close'}</Text></TouchableOpacity>
-        <Text style={{color:C.sub,fontSize:13}}>{boxSsid}</Text>
+        {onSwitch&&cfg.sites.length>1&&cur==='start'
+          ?<TouchableOpacity onPress={()=>pickCamera(cfg,onSwitch)} accessibilityRole="button" accessibilityLabel="Choose another box"
+              style={{flexDirection:'row',alignItems:'center',paddingHorizontal:10,paddingVertical:5,borderRadius:14,borderWidth:1,borderColor:C.border}}>
+              <Text style={{color:C.text,fontSize:13,fontWeight:'600'}}>{boxSsid}</Text><Text style={{color:C.muted,fontSize:11,marginLeft:5}}>{'\u25BE'}</Text></TouchableOpacity>
+          :<Text style={{color:C.sub,fontSize:13}}>{boxSsid}</Text>}
         <TouchableOpacity onPress={done?onDone:onSkip} hitSlop={{top:12,bottom:12,left:12,right:12}} accessibilityRole="button" accessibilityLabel="Close setup" style={{minWidth:60,alignItems:'flex-end'}}>
           <Text style={{color:C.sub,fontSize:22,fontWeight:'300'}}>{'×'}</Text></TouchableOpacity>
       </View>
@@ -1403,6 +1524,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
   };
   // COPY_PEOPLE_V1: the same family on another camera (a second room, or the same home)
   const others=cfg.sites.filter(x=>x.id!==cfg.siteId);
+  const [copyOpen,setCopyOpen]=useState(false);   // COPY_PEOPLE_V2
   const copyFrom=(src:CloudSite)=>Alert.alert(`Same people as ${src.name}?`,`Everyone added on ${src.name}, with their photo and details, is added here too. VIGIL still learns how they look on this camera.`,[
     {text:'Cancel',style:'cancel'},
     {text:'Copy them',onPress:async()=>{setCopyBusy(true);setErr(null);
@@ -1454,12 +1576,10 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
       {others.length>0&&!form&&(
         <View style={[s.card,{marginTop:12}]}>
           <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Same people as another camera?</Text>
-          <Text style={{color:C.sub,fontSize:13,marginTop:3,lineHeight:18}}>If this camera is in the same home, or watches the same family, copy everyone in one tap.</Text>
-          {others.map(o=>(
-            <TouchableOpacity key={o.id} disabled={copyBusy} onPress={()=>copyFrom(o)} style={{flexDirection:'row',alignItems:'center',paddingVertical:10,marginTop:6,borderTopWidth:1,borderTopColor:C.hair}}>
-              <Text style={{color:C.blue,fontSize:15,fontWeight:'600',flex:1}}>Copy from {o.name}</Text>
-              {copyBusy&&<ActivityIndicator color={C.green}/>}
-            </TouchableOpacity>))}
+          <Text style={{color:C.sub,fontSize:13,marginTop:3,lineHeight:18}}>If this camera is in the same home, or watches the same family, choose who to bring over.</Text>
+          <TouchableOpacity disabled={copyBusy} onPress={()=>setCopyOpen(true)} style={{paddingVertical:10,marginTop:6,borderTopWidth:1,borderTopColor:C.hair}}>
+            <Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Choose people</Text></TouchableOpacity>
+          {copyOpen&&<CopyPeopleSheet cfg={cfg} onClose={()=>setCopyOpen(false)} onDone={()=>{load();}}/>}
         </View>)}
       {people.map(p=>(
         <View key={p.id} style={[s.card,{marginTop:12,flexDirection:'row',alignItems:'center'}]}>
@@ -4120,10 +4240,22 @@ export default function App() {
   const [showTeach,setShowTeach]       = useState(false);                // TEACH_V1
   const teachOffered=useRef(false);
   // WATCH_OWNER_V2: the server is told too, so health signals and alerts name the right person.
-  const pushWatchOwner=(pid:string|null)=>{AX.post(`${urlRef.current||FALLBACK_URL}/config/watch-owner`,{person_id:pid},{timeout:6000}).catch(()=>{});};
-  useEffect(()=>{AsyncStorage.getItem(SK_WATCH_OWNER).then(v=>{if(v){setWatchOwnerS(v);setTimeout(()=>pushWatchOwner(v),4000);}}).catch(()=>{});},[]);
-  const setWatchOwner=(pid:string)=>{setWatchOwnerS(pid);AsyncStorage.setItem(SK_WATCH_OWNER,pid).catch(()=>{});pushWatchOwner(pid);};
-  const clearWatchOwner=()=>{setWatchOwnerS(null);AsyncStorage.removeItem(SK_WATCH_OWNER).catch(()=>{});pushWatchOwner(null);};
+  // WATCH_SITE_V1: the watch's person belongs to ONE camera. Before, the watch data and the owner went
+  // to whichever camera was on screen, so with two homes the numbers landed on the wrong camera (or
+  // nowhere) and the home camera stopped updating. Now both always go to the watch owner's camera.
+  const watchSiteRef=useRef<string|null>(null);
+  const watchUrl=()=>{const c=cloudRef.current;const ws=watchSiteRef.current;
+    return c&&ws&&c.sites.some(x=>x.id===ws)?cloudSiteUrl(c,ws):(urlRef.current||FALLBACK_URL);};
+  const pushWatchOwner=(pid:string|null)=>{AX.post(`${watchUrl()}/config/watch-owner`,{person_id:pid},{timeout:6000}).catch(()=>{});};
+  useEffect(()=>{Promise.all([AsyncStorage.getItem(SK_WATCH_OWNER),AsyncStorage.getItem(SK_WATCH_SITE)]).then(([v,ws])=>{
+    if(ws)watchSiteRef.current=ws;
+    if(v){setWatchOwnerS(v);if(ws)setTimeout(()=>pushWatchOwner(v),4000);}}).catch(()=>{});},[]);
+  const setWatchOwner=(pid:string)=>{setWatchOwnerS(pid);watchSiteRef.current=cloudRef.current?.siteId??null;
+    AsyncStorage.setItem(SK_WATCH_OWNER,pid).catch(()=>{});
+    if(watchSiteRef.current)AsyncStorage.setItem(SK_WATCH_SITE,watchSiteRef.current).catch(()=>{});
+    pushWatchOwner(pid);};
+  const clearWatchOwner=()=>{pushWatchOwner(null);setWatchOwnerS(null);watchSiteRef.current=null;
+    AsyncStorage.removeItem(SK_WATCH_OWNER).catch(()=>{});AsyncStorage.removeItem(SK_WATCH_SITE).catch(()=>{});};
   const [history,setHistory]           = useState<DailySummary[]>([]);
   const [alerts,setAlerts]             = useState<AlertEntry[]>([]);
   const [cameraStatus,setCameraStatus] = useState<CameraStatus|null>(null);
@@ -4417,8 +4549,9 @@ export default function App() {
 
   const fetchPersons=useCallback(async()=>{
     try{
-      const r=await AX.get(`${url()}/persons`,{timeout:5000});
-      if(Array.isArray(r.data))setPersons(r.data);
+      const u=url();
+      const r=await AX.get(`${u}/persons`,{timeout:5000});
+      if(Array.isArray(r.data)&&url()===u)setPersons(r.data);   // a late reply from the camera before a switch is dropped
     }catch(_){}
   },[]);
 
@@ -4710,6 +4843,8 @@ export default function App() {
   // HOME_PEOPLE_V2: every person, the resident included, shows only their own
   // numbers from /persons/<id>/today. The answer is tagged with whose it is, so a
   // late reply for the previous person can never be shown under the new one.
+  useEffect(()=>{const site=cloud?.siteId;if(!site)return;   // SWITCH_FAST_V1
+    SITE_CACHE[site]={persons,alerts,personToday:personToday??SITE_CACHE[site]?.personToday};},[persons,alerts,personToday,cloud?.siteId]);
   const _named=persons.filter(p=>!!p.name);
   const selPid:string|null=(homePid&&_named.some(p=>p.id===homePid))?homePid
     :(_named.find(p=>!!p.is_resident)?.id??_named[0]?.id??null);
@@ -4719,7 +4854,7 @@ export default function App() {
     const pid=selPid;
     const load=()=>AX.get(`${url()}/persons/${encodeURIComponent(pid)}/today`,{timeout:8000})
       .then(r=>{if(alive)setPersonToday({...r.data,_pid:pid});}).catch(()=>{});
-    setPersonToday(null);load();
+    setPersonToday((p:any)=>p?._pid===pid?p:null);load();     // SWITCH_FAST_V1: keep the cached day
     const id=setInterval(()=>{if(!kbOpenRef.current)load();},10000);
     return()=>{alive=false;clearInterval(id);};
   },[selPid,jetsonOk,demoMode]);
@@ -4768,14 +4903,18 @@ export default function App() {
       const spo2Pct=spo2.map(s=>({...s,value:s.value<=1?s.value*100:s.value,unit:'%'}));
       const samples=[...steps,...cals,...dist,...rhr,...hrv,...spo2Pct,...resp,...sleep];
       if(!samples.length){if(!silent)log('WARN','No samples');return;}
-      const r=await AX.post(`${url()}/sync/healthkit`,{samples});
+      const target=watchUrl();                         // WATCH_SITE_V1: the watch owner's camera
+      const r=await AX.post(`${target}/sync/healthkit`,{samples});
       setLastIns(r.data?.inserted??0);setLastSkip(r.data?.skipped??0);
       setLastSync(new Date().toLocaleTimeString());
       log('OK',`Sync: +${r.data?.inserted??0}`);
-      await fetchDashboard();
+      if(target===url())await fetchDashboard();
     }catch(e:any){log('ERROR',`Sync: ${e?.message}`);if(!silent)Alert.alert('Sync Failed',e?.message);}
     finally{setSyncing(false);syncInFlight.current=false;}
   },[initialized,jetsonOk,log,fetchDashboard]);
+  // WATCH_SITE_V1: new watch numbers are sent the moment the app is opened, not up to a minute later
+  useEffect(()=>{const sub=AppState.addEventListener('change',n=>{if(n==='active')setTimeout(()=>performSync(true),800);});
+    return()=>sub.remove();},[performSync]);
 
   // ─────────────────────────────────────────────
   // SAVE PROFILE
@@ -4815,7 +4954,8 @@ export default function App() {
     Object.keys(PHOTO_CACHE).forEach(k=>delete PHOTO_CACHE[k]);
     const cached=nextSite?liveLast(nextSite)[figNow()?'s':'v']:null;   // LIVE_BOTH_V1
     prevFrame.current=cached;if(cached)livePush(cached);setCameraFrame(cached);
-    setPersons([]);setAlerts([]);setRooms([]);
+    const c=nextSite?SITE_CACHE[nextSite]:undefined;     // SWITCH_FAST_V1
+    setPersons(c?.persons||[]);setAlerts(c?.alerts||[]);setPersonToday(c?.personToday||null);setRooms([]);
     setJetsonOk(null);
   };
   const enterCloud=async(cfg:CloudCfg|null)=>{
@@ -4829,6 +4969,7 @@ export default function App() {
       urlRef.current=`http://${serverIp}:${serverPort}`;
     }
     setTimeout(()=>pingJetson(),300);
+    if(cfg)setTimeout(()=>{fetchPersons();},50);   // SWITCH_FAST_V1: people right away, not after the check
   };
   const switchSite=(siteId:string)=>{
     if(!cloud||siteId===cloud.siteId)return;
@@ -5962,7 +6103,8 @@ export default function App() {
 
   const renderSettings=()=>(
     <View style={{flex:1}}>
-      <View style={s.pageHead}><Text style={s.pageTitle}>Settings</Text></View>
+      <View style={s.pageHead}><Text style={s.pageTitle}>Settings</Text>
+        <CameraPickerButton cfg={cloud} onPick={switchSite}/></View>
       <View style={{flexDirection:'row',borderBottomWidth:1,borderBottomColor:C.border,paddingHorizontal:16}}>
         {(['resident','server','camera','support'] as SettingTab[]).map(t=>(
           <TouchableOpacity key={t} style={{flex:1,alignItems:'center',paddingVertical:10}} onPress={()=>setSettingsTab(t)}>
@@ -6032,7 +6174,7 @@ export default function App() {
       <StatusBar barStyle="light-content"/>
 
       <Modal visible={boxAgain} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setBoxAgain(false)}>
-        {boxAgain&&cloud&&<BoxSetup cfg={cloud} onDone={()=>{setBoxAgain(false);refreshCloudSites();}} onSkip={()=>setBoxAgain(false)}/>}
+        {boxAgain&&cloud&&<BoxSetup key={cloud.siteId} cfg={cloud} onSwitch={switchSite} onDone={()=>{setBoxAgain(false);refreshCloudSites();}} onSkip={()=>setBoxAgain(false)}/>}
       </Modal>
       <Modal visible={switcher} transparent animationType="slide" onRequestClose={()=>setSwitcher(false)}>
         <TouchableOpacity activeOpacity={1} onPress={()=>setSwitcher(false)} style={{flex:1,backgroundColor:'rgba(0,0,0,0.55)',justifyContent:'flex-end'}}>

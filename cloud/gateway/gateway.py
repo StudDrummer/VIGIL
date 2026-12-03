@@ -754,7 +754,9 @@ def copy_people(site_id):
     """COPY_PEOPLE_V1: the same family on two cameras. Copies each person (name,
     who lives there, height, details, photo) from another camera this owner has;
     the photo teaches the new camera their face. People already there are kept."""
-    src = (request.get_json(silent=True) or {}).get("from")
+    body_in = request.get_json(silent=True) or {}
+    src = body_in.get("from")
+    only = {str(n).strip().lower() for n in (body_in.get("names") or [])}   # COPY_PEOPLE_V2: chosen people only
     if not (_role(site_id) == "owner" or g.is_admin) or not (_role(src) == "owner" or g.is_admin):
         return jsonify({"status": "error", "reason": "you need to own both cameras"}), 403
     a, b = sites().get(src), sites().get(site_id)
@@ -765,29 +767,50 @@ def copy_people(site_id):
                               timeout=20).json()
     except Exception:
         return jsonify({"status": "error", "reason": "the other camera's server is not responding"}), 502
-    added, skipped = [], []
+    added, skipped, failed = [], [], []
     keys = ("is_resident", "height_cm", "birth_year", "sex", "weight_kg", "emergency_name", "emergency_phone", "relationship")
     for p in people if isinstance(people, list) else []:
         name = (p.get("name") or "").strip()
         if not name:
             continue                                         # unnamed visitors stay where they were seen
+        if only and name.lower() not in only:
+            continue
         body = {k: p.get(k) for k in keys if p.get(k) is not None}
         body["name"] = name
         ph = p.get("photo_b64")
         if ph and len(ph) <= 200 * 1024:
             body["photo_b64"] = ph
         try:
-            r = requests.post("%s/persons/new" % b["internal_url"].rstrip("/"), json=body,
-                              headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
-            (added if r.status_code == 200 else skipped).append(name)
+            url_new = "%s/persons/new" % b["internal_url"].rstrip("/")
+            hdr = {"X-VIGIL-Key": b["api_key"]}
+            r = requests.post(url_new, json=body, headers=hdr, timeout=20)
+            if r.status_code == 400:
+                # COPY_PEOPLE_V2: one detail the new camera will not take (an old phone format, a height
+                # outside its range) used to drop the whole person without saying so. Copy who they
+                # are and their photo; the details can be added there.
+                minimal = {k: body[k] for k in ("name", "is_resident", "photo_b64") if k in body}
+                r = requests.post(url_new, json=minimal, headers=hdr, timeout=20)
+            if r.status_code == 200:
+                added.append(name)
+            elif r.status_code == 409:
+                skipped.append(name)
+            else:
+                try:
+                    why = r.json().get("reason") or "error %d" % r.status_code
+                except Exception:
+                    why = "error %d" % r.status_code
+                failed.append({"name": name, "reason": why})
             if r.status_code == 200 and p.get("consent_at"):
-                requests.post("%s/persons/%s/consent" % (b["internal_url"].rstrip("/"), r.json()["person_id"]),
-                              json={"given": True, "by": p.get("consent_by") or "copied"},
-                              headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
-        except Exception:
-            skipped.append(name)
+                try:
+                    requests.post("%s/persons/%s/consent" % (b["internal_url"].rstrip("/"), r.json()["person_id"]),
+                                  json={"given": True, "by": p.get("consent_by") or "copied"},
+                                  headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
+                except Exception:
+                    pass
+        except Exception as e:
+            failed.append({"name": name, "reason": "the camera did not answer (%s)" % type(e).__name__})
     audit("copy people from %s" % src, site_id=site_id)
-    return jsonify({"status": "ok", "added": added, "already_there": skipped})
+    return jsonify({"status": "ok", "added": added, "already_there": skipped, "failed": failed})
 
 
 @app.route("/auth/site/<site_id>/relay")
