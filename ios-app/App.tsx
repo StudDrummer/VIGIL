@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (13)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (14)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -912,12 +912,10 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     setJoinState('joining');
     try{await Hotspot.join(boxSsid,boxPw);setJoinState('looking');
       // iOS sometimes reports success without joining: if the box has not answered in 25 s, explain
-      // iOS sometimes says "joined" without joining (Apple forums): no box after 25 s -> join again
-      setTimeout(()=>{
-        if(foundOnce.current)return;
-        if(tries.current<6){tries.current++;setJoinMsg('Joining again...');joinRef.current();}
-        else setJoinState(s0=>s0==='looking'?'failed':s0);
-      },25000);
+      // JOIN_ONCE_V2: once iOS says joined, never ask again (that showed the Join prompt over and
+      // over while already joined); keep looking for the box, and show the help after 60 s.
+      setJoinMsg(null);
+      setTimeout(()=>{ if(!foundOnce.current)setJoinState(s0=>s0==='looking'?'failed':s0); },60000);
     }catch(e:any){
       const code=String(e?.code);
       if(tries.current<6&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
@@ -999,7 +997,8 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const sig=relay?.signal_dbm;
   const sigTxt=sig==null?'':sig>=-60?'strong signal':sig>=-70?'good signal':'weak signal: move the box closer to the router';
   const boxOk=!!relay?.box_online||done;
-  const camOk=done||relay?.state==='sending'||!!relay?.camera;
+  // CHAIN_ORDER_V1: a step only shows done once the step above it is done
+  const camOk=done||(boxOk&&(relay?.state==='sending'||!!relay?.camera));
   const wifiState:'wait'|'work'|'ok'|'bad'=boxOk?'ok':liveS>=120?'bad':'work';
   const camState:'wait'|'work'|'ok'|'bad'=camOk?'ok':!boxOk?'wait':(relay?.state==='no_camera'&&liveS>=150)?'bad':'work';
   const cloudState:'wait'|'work'|'ok'|'bad'=done?'ok':!camOk?'wait':relay?.state==='no_internet'?'bad':'work';
@@ -1105,7 +1104,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       {!(waitLeft>0&&joinState==='idle')&&joinState!=='looking'&&joinState!=='joining'&&<TouchableOpacity onPress={()=>{tries.current=0;joinBox();}} style={[s.btnPrimary,{marginTop:20,paddingVertical:18}]}>
         <Text style={[s.btnPrimaryTxt,{fontSize:18}]}>{joinState==='failed'?'Try again':'Connect'}</Text></TouchableOpacity>}
       {(joinState==='joining'||joinState==='looking')&&<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',marginTop:20}}>
-        <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10,flex:1}}>{joinState==='joining'?'Tap Join when your iPhone asks.':'Joined. Looking for the box...'}</Text></View>}
+        <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10,flex:1}}>{joinState==='joining'?'Tap Join when your iPhone asks.':'Joined. Looking for the box... If your iPhone asks to find devices on your local network, tap Allow.'}</Text></View>}
       {!!joinMsg&&<Text style={{color:C.orange,fontSize:15,marginTop:14,lineHeight:21,textAlign:'center'}}>{joinMsg}</Text>}
       {joinState==='failed'&&(<View style={[s.card,{marginTop:18}]}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>If it does not connect</Text>
