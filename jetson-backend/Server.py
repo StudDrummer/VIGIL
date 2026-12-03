@@ -799,11 +799,39 @@ def alerts_ack():
     conn.commit(); conn.close()
     return jsonify({"status": "ok"})
 
+def _ensure_cleared(conn):
+    """CLEAR_ALERTS_V1: "Clear all" hides alerts from the app but keeps them for the numbers."""
+    cols = [c[1] for c in conn.execute("PRAGMA table_info(alerts)")]
+    if "cleared" not in cols:
+        conn.execute("ALTER TABLE alerts ADD COLUMN cleared INTEGER DEFAULT 0")
+        conn.commit()
+    if "ack_bulk" not in cols:
+        conn.execute("ALTER TABLE alerts ADD COLUMN ack_bulk INTEGER DEFAULT 0")
+        conn.commit()
+
+
+@app.route("/alerts/clear", methods=["POST"])
+@require_api_key
+def alerts_clear():
+    conn = get_db()
+    _ensure_cleared(conn)
+    _ensure_ack_columns(conn)
+    n = conn.execute("SELECT COUNT(*) FROM alerts WHERE COALESCE(cleared,0)=0").fetchone()[0]
+    # unseen ones count as bulk-cleared, never as a response, so response times stay honest
+    conn.execute("UPDATE alerts SET seen=1, ack_bulk=1, acknowledged_by=COALESCE(acknowledged_by,'Cleared'), "
+                 "acknowledged_at=COALESCE(acknowledged_at, datetime('now','localtime')) WHERE seen=0")
+    conn.execute("UPDATE alerts SET cleared=1 WHERE COALESCE(cleared,0)=0")
+    conn.commit()
+    conn.close()
+    return jsonify({"status": "ok", "cleared": n})
+
+
 @app.route("/alerts/recent")
 @require_api_key
 def alerts_recent():
     conn = get_db()
-    rows = conn.execute("SELECT * FROM alerts WHERE seen=0 ORDER BY created_at DESC LIMIT 20").fetchall()
+    _ensure_cleared(conn)
+    rows = conn.execute("SELECT * FROM alerts WHERE seen=0 AND COALESCE(cleared,0)=0 ORDER BY created_at DESC LIMIT 20").fetchall()
     alerts = []
     for row in rows:
         a = dict(row)
@@ -817,7 +845,8 @@ def alerts_recent():
 @require_api_key
 def alerts_all():
     conn = get_db()
-    rows = conn.execute("SELECT * FROM alerts ORDER BY created_at DESC LIMIT 100").fetchall()
+    _ensure_cleared(conn)
+    rows = conn.execute("SELECT * FROM alerts WHERE COALESCE(cleared,0)=0 ORDER BY created_at DESC LIMIT 100").fetchall()
     conn.close()
     alerts = []
     for row in rows:

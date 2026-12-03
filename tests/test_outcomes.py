@@ -66,6 +66,20 @@ def test_old_alerts_fall_out_of_the_window():
     assert C.get("/alerts/accuracy?days=60", headers=H).get_json()["fall_alerts"] == 5
 
 
+def test_clear_all_hides_but_still_counts():
+    """CLEAR_ALERTS_V1: Clear all empties the app's list; the accuracy numbers keep every alert."""
+    before = C.get("/alerts/accuracy?days=60", headers=H).get_json()["fall_alerts"]
+    fall(5)
+    assert C.get("/alerts/all", headers=H).get_json()
+    r = C.post("/alerts/clear", headers=H, json={}).get_json()
+    assert r["status"] == "ok" and r["cleared"] >= 1
+    assert C.get("/alerts/all", headers=H).get_json() == [] and C.get("/alerts/recent", headers=H).get_json() == []
+    assert C.get("/alerts/accuracy?days=60", headers=H).get_json()["fall_alerts"] == before + 1
+    fall(1)                                           # a new alert after clearing shows again
+    assert len(C.get("/alerts/all", headers=H).get_json()) == 1
+
+
 if __name__ == "__main__":
     test_outcomes_and_accuracy(); test_missed_fall_is_a_record_not_an_alert(); test_old_alerts_fall_out_of_the_window()
+    test_clear_all_hides_but_still_counts()
     print("ok")

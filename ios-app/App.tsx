@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (15)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (16)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -5479,6 +5479,13 @@ export default function App() {
       <View style={s.pageHead}>
         <Text style={s.pageTitle}>Alerts</Text>
         <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:'All clear'}</Text>
+        {alerts.length>0&&<TouchableOpacity accessibilityRole="button" style={{position:'absolute',right:16,top:14,padding:6}}
+          onPress={()=>Alert.alert('Clear all alerts?','They disappear from this list for everyone. VIGIL still counts them in its numbers.',[
+            {text:'Cancel',style:'cancel'},
+            {text:'Clear all',style:'destructive',onPress:async()=>{   // CLEAR_ALERTS_V1
+              try{await AX.post(`${url()}/alerts/clear`,{});setAlerts([]);fetchAlerts();}
+              catch(e:any){Alert.alert('Could not clear',e?.response?.status===404?'This camera needs the latest VIGIL update first.':'Check the internet and try again.');}}}])}>
+          <Text style={{color:C.blue,fontSize:15}}>Clear all</Text></TouchableOpacity>}
         {(()=>{   // OUTCOME_V1: how fall alerts turned out, from what caregivers recorded
           const since=Date.now()-30*864e5; const f=alerts.filter(a=>new Date(a.detected_at).getTime()>=since);
           const falls=f.filter(a=>a.alert_type==='fall'); const missed=f.filter(a=>a.alert_type==='missed_fall').length;

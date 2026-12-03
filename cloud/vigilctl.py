@@ -462,6 +462,28 @@ def cmd_users(_a):
         print("%-34s %-18s %-6s %s" % (r[0], r[1] or "", "admin" if r[2] else "", r[3] or ""))
 
 
+def cmd_remove_user(a):
+    """Removes a VIGIL account (a typo'd or test sign-up). Its cameras are not touched."""
+    c = gw_db()
+    row = c.execute("SELECT id, email FROM users WHERE email=?", (a.email.strip().lower(),)).fetchone()
+    if not row:
+        sys.exit("No account %s" % a.email)
+    uid = row[0]
+    for t in ("tokens", "grants", "push_tokens", "verify_codes"):
+        try:
+            c.execute("DELETE FROM %s WHERE user_id=?" % t, (uid,))
+        except Exception:
+            pass
+    try:
+        c.execute("DELETE FROM reset_codes WHERE email=?", (row[1],))
+        c.execute("UPDATE audit SET user_id=NULL WHERE user_id=?", (uid,))
+    except Exception:
+        pass
+    c.execute("DELETE FROM users WHERE id=?", (uid,))
+    c.commit()
+    print("Removed %s" % row[1])
+
+
 def cmd_tune(a):
     """CPU cores each camera's analysis may use (default 2)."""
     st = load()
@@ -609,6 +631,7 @@ def main():
     s.add_argument("--role", default="caregiver"); s.add_argument("--revoke", action="store_true")
     s.set_defaults(f=cmd_grant)
     sub.add_parser("users").set_defaults(f=cmd_users)
+    s = sub.add_parser("remove-user"); s.add_argument("--email", required=True); s.set_defaults(f=cmd_remove_user)
     sub.add_parser("apply").set_defaults(f=cmd_apply)
     sub.add_parser("boxes").set_defaults(f=cmd_boxes)
     s = sub.add_parser("sensor"); s.add_argument("camera"); s.set_defaults(f=cmd_sensor)
