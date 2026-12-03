@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (14)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (15)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -90,6 +90,53 @@ type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolea
   video_locked?:boolean;plan?:string;plan_until?:string|null};   // PRIVACY_LOCK_V1, PLAN_V1
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
 type CloudCfg  = {gateway:string;token:string;email:string;sites:CloudSite[];siteId:string};
+
+// REPORT_PROBLEM_V1: the last app errors are kept (in memory and, for a crash, on the phone) and go
+// with "Report a problem"; a crash is sent by itself the next time the app opens.
+const APP_ERRORS:string[]=[];
+const SK_CRASH='@vigil_pending_crash';
+try{
+  const EU=(globalThis as any).ErrorUtils;
+  const prev=EU?.getGlobalHandler?.();
+  EU?.setGlobalHandler?.((e:any,fatal?:boolean)=>{
+    const msg=`${new Date().toISOString()} ${fatal?'FATAL ':''}${e?.message||String(e)} ${String(e?.stack||'').split('\n').slice(0,4).join(' | ')}`;
+    APP_ERRORS.push(msg);if(APP_ERRORS.length>20)APP_ERRORS.shift();
+    if(fatal){try{AsyncStorage.setItem(SK_CRASH,JSON.stringify({msg,errors:APP_ERRORS.slice(-10)})).catch(()=>{});}catch(_e){}}
+    prev?.(e,fatal);
+  });
+}catch(_e){}
+async function sendReport(cfg:CloudCfg,text:string,crash=false,extra:string[]=[]){
+  return axios.post(`${cfg.gateway}/feedback`,{text,crash,site_id:cfg.siteId,app_version:APP_VERSION,
+    device:`${Platform.OS} ${Platform.Version}`,errors:[...extra,...APP_ERRORS.slice(-10)]},
+    {timeout:10000,headers:{'X-VIGIL-Key':cfg.token}});
+}
+function ReportProblem({cfg}:{cfg:CloudCfg}){
+  const [open,setOpen]=useState(false);
+  const [text,setText]=useState('');
+  const [state,setState]=useState<'idle'|'sending'|'sent'|'error'>('idle');
+  if(!open)return(
+    <TouchableOpacity onPress={()=>{setOpen(true);setState('idle');}} style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14}}>
+      <Text style={{color:C.text,fontSize:15}}>Report a problem</Text><Text style={{color:C.muted,fontSize:15}}>{'›'}</Text></TouchableOpacity>);
+  return(<View style={{padding:16}}>
+    {state==='sent'?<>
+      <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Sent. Thank you.</Text>
+      <Text style={{color:C.sub,fontSize:13,marginTop:4,lineHeight:19}}>It went to the VIGIL team with what the app and this camera's box were doing, so you do not need to explain the technical part.</Text>
+      <TouchableOpacity onPress={()=>{setOpen(false);setText('');}} style={{marginTop:10}}><Text style={{color:C.blue,fontSize:15}}>Done</Text></TouchableOpacity>
+    </>:<>
+      <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>What happened?</Text>
+      <TextInput value={text} onChangeText={setText} multiline placeholder="For example: the camera shows offline since this morning" placeholderTextColor={C.muted}
+        style={{color:C.text,fontSize:15,minHeight:90,textAlignVertical:'top',padding:12,marginTop:8,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border}}/>
+      {state==='error'&&<Text style={{color:C.red,fontSize:13,marginTop:6}}>Could not send. Check the internet on this phone and try again.</Text>}
+      <View style={{flexDirection:'row',gap:10,marginTop:10}}>
+        <TouchableOpacity onPress={()=>setOpen(false)} style={[s.btnPrimary,{flex:1,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}><Text style={[s.btnPrimaryTxt,{color:C.text}]}>Cancel</Text></TouchableOpacity>
+        <TouchableOpacity disabled={!text.trim()||state==='sending'} onPress={async()=>{
+          setState('sending');try{await sendReport(cfg,text.trim());setState('sent');}catch(_e){setState('error');}}}
+          style={[s.btnPrimary,{flex:1,opacity:!text.trim()||state==='sending'?0.5:1}]}>
+          {state==='sending'?<ActivityIndicator color="#000"/>:<Text style={s.btnPrimaryTxt}>Send</Text>}</TouchableOpacity>
+      </View>
+    </>}
+  </View>);
+}
 let CLOUD_ACTIVE = false;
 function applyCloudHeaders(cfg:CloudCfg|null){
   CLOUD_ACTIVE = !!cfg;
@@ -4048,6 +4095,12 @@ export default function App() {
   const [initError,setInitError]       = useState<string|null>(null);
   const [jetsonOk,setJetsonOk]         = useState<boolean|null>(null);
   const [cloud,setCloud]               = useState<CloudCfg|null>(null);   // CLOUD_V1
+  useEffect(()=>{   // REPORT_PROBLEM_V1: a crash from last time is sent once VIGIL Cloud is known
+    if(!cloud)return;
+    AsyncStorage.getItem(SK_CRASH).then(v=>{ if(!v)return; const d=JSON.parse(v);
+      sendReport(cloud,'The app closed unexpectedly (sent automatically).',true,[d.msg,...(d.errors||[])])
+        .then(()=>AsyncStorage.removeItem(SK_CRASH)).catch(()=>{}); }).catch(()=>{});
+  },[cloud?.token]);
   const [serverVersion,setServerVersion]= useState<string|null>(null);
   const [refreshing,setRefreshing]     = useState(false);
 
@@ -5857,6 +5910,7 @@ export default function App() {
           <TouchableOpacity key={t} onPress={()=>Linking.openURL(u)} style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
             <Text style={{color:C.text,fontSize:15}}>{t}</Text><Text style={{color:C.muted,fontSize:15}}>{'›'}</Text>
           </TouchableOpacity>))}
+        {!!cloud&&<View style={{borderTopWidth:1,borderTopColor:C.hair}}><ReportProblem cfg={cloud}/></View>}
       </View>
       <Text style={s.secHeader}>About</Text>
       <View style={s.settGrp}>

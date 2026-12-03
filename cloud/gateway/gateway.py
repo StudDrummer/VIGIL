@@ -1234,7 +1234,110 @@ def watchdog_loop():
                 _email_site(s, "VIGIL: camera back online (%s)" % name,
                             "The camera '%s' is working again.\n\n- VIGIL" % name)
             _STATUS[s["id"]] = st
+        try:
+            fleet_digest()
+        except Exception as e:
+            print("[digest] %s" % e, flush=True)
         time.sleep(60)
+
+
+def _admin_emails():
+    """Works from the background watchdog too (no request context)."""
+    try:
+        c = sqlite3.connect(DB_PATH, timeout=10)
+        rows = c.execute("SELECT email FROM users WHERE is_admin=1 AND COALESCE(disabled,0)=0").fetchall()
+        c.close()
+        return [r[0] for r in rows]
+    except Exception:
+        return []
+
+
+def fleet_lines():
+    out = []
+    names = _site_names()
+    for sid, s_ in sorted(sites().items()):
+        st, r = _STATUS.get(sid, {}), _RELAY.get(sid) or {}
+        box_age = time.time() - r["at"] if r.get("at") else None
+        flags = []
+        if st.get("online") is False:
+            flags.append("CAMERA OFFLINE %d min" % ((time.time() - st.get("offline_since", time.time())) / 60))
+        if r and (box_age is None or box_age > 300) and st.get("online") is not True:
+            flags.append("box last heard %s" % ("never" if box_age is None else "%d min ago" % (box_age / 60)))
+        if r.get("power_low_now"):
+            flags.append("POWER LOW NOW")
+        elif r.get("power_low_since_boot"):
+            flags.append("power dipped")
+        if (r.get("temp_c") or 0) >= 75:
+            flags.append("HOT %s C" % r["temp_c"])
+        out.append("%-8s %-22s %s | box: %s, Wi-Fi %s %s, code %s%s" % (
+            sid, (names.get(sid, (None,))[0] or s_.get("name", sid))[:22],
+            "online" if st.get("online") else ("OFFLINE" if st.get("online") is False else "unknown"),
+            r.get("state") or "-", r.get("wifi") or "-", ("%s dBm" % r["signal_dbm"]) if r.get("signal_dbm") else "",
+            (r.get("code") or "-")[:7], ("   <-- " + ", ".join(flags)) if flags else ""))
+    return out
+
+
+_DIGEST = {"day": None}
+DIGEST_HOUR_UTC = int(os.environ.get("VIGIL_DIGEST_HOUR_UTC", "16"))      # 8 am in Seattle
+
+
+def fleet_digest(now=None):
+    """FLEET_DIGEST_V1: once a day, every admin gets one email with the state of every camera and box,
+    problems first, so a weak charger, a box gone quiet or old code is seen at home before a family
+    has to call."""
+    now = now or time.time()
+    t = time.gmtime(now)
+    day = time.strftime("%Y-%m-%d", t)
+    if t.tm_hour != DIGEST_HOUR_UTC or _DIGEST["day"] == day:
+        return False
+    _DIGEST["day"] = day
+    lines = fleet_lines()
+    bad = [l for l in lines if "<--" in l]
+    body = ("%d camera(s), %d need a look.\n\n" % (len(lines), len(bad)) + "\n".join(bad + [l for l in lines if l not in bad]) +
+            "\n\nProblem reports from the app this day: %d (see %s)\n\n- VIGIL" % (_FEEDBACK_COUNT.get(day, 0), "feedback.jsonl"))
+    for to in _admin_emails():
+        send_email(to, "VIGIL fleet: %s%s" % ("all good" if not bad else "%d need a look" % len(bad), ", " + day), body)
+    return True
+
+
+_FEEDBACK_COUNT = {}
+_FEEDBACK_RATE = {}
+
+
+@app.route("/feedback", methods=["POST"])
+@require_user
+def feedback():
+    """REPORT_PROBLEM_V1: "Report a problem" in the app (and app crashes, sent by themselves): saved
+    with what the app and the camera's box were doing, and emailed to the admins at once."""
+    hour = int(time.time() // 3600)
+    k = (g.user_id, hour)
+    _FEEDBACK_RATE[k] = _FEEDBACK_RATE.get(k, 0) + 1
+    if _FEEDBACK_RATE[k] > 10:
+        return jsonify({"status": "error", "reason": "Too many reports this hour."}), 429
+    b = request.get_json(silent=True) or {}
+    site_id = str(b.get("site_id") or "")[:40]
+    if site_id and not (_role(site_id) or g.is_admin):
+        site_id = ""
+    row = db().execute("SELECT email FROM users WHERE id=?", (g.user_id,)).fetchone()
+    who = row[0] if row else str(g.user_id)
+    rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "user": who, "site": site_id,
+           "kind": "crash" if b.get("crash") else "report", "text": str(b.get("text") or "")[:4000],
+           "app": str(b.get("app_version") or "")[:40], "device": str(b.get("device") or "")[:80],
+           "errors": [str(e)[:500] for e in (b.get("errors") or [])][:20],
+           "box": _RELAY.get(site_id) if site_id else None,
+           "camera_online": (_STATUS.get(site_id) or {}).get("online") if site_id else None}
+    try:
+        with open(os.path.join(DATA_DIR, "feedback.jsonl"), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    _FEEDBACK_COUNT[day] = _FEEDBACK_COUNT.get(day, 0) + 1
+    body = "\n".join("%s: %s" % (k2, json.dumps(v) if isinstance(v, (dict, list)) else v) for k2, v in rec.items())
+    for to in _admin_emails():
+        send_email(to, "VIGIL %s from %s%s" % (rec["kind"], who, (" (" + site_id + ")") if site_id else ""), body)
+    audit("feedback", site_id=site_id or None)
+    return jsonify({"status": "ok"})
 
 
 @app.route("/sites/status")

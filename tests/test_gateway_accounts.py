@@ -54,6 +54,7 @@ os.environ.update(VIGIL_CONFIG=os.path.join(TMP, "config"), VIGIL_DATA=os.path.j
                   VIGIL_SMTP_FROM="VIGIL <alerts@vigilhealth.me>")
 sys.path.insert(0, os.path.join(HERE, "..", "cloud", "gateway"))
 import gateway  # noqa: E402
+gw = gateway
 
 C = gateway.app.test_client()
 
@@ -211,9 +212,32 @@ def test_relay_reports_setup_progress():
     assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["locate"] is False
 
 
+def test_problem_reports_and_fleet_digest():
+    """REPORT_PROBLEM_V1 + FLEET_DIGEST_V1: a report from the app reaches the admins at once, with the
+    box's state; once a day the admins get one email about every camera, problems first."""
+    with gw.app.app_context():
+        gw.db().execute("UPDATE users SET is_admin=1 WHERE email=?", ("mom@example.com",)); gw.db().commit()
+    tok = C.post("/auth/login", json={"email": "mom@example.com", "password": "good password"}).json["token"]
+    H = {"X-VIGIL-Key": tok}
+    n = len(MAIL)
+    r = C.post("/feedback", json={"text": "setup screen froze", "site_id": "home01", "app_version": "1.0 (14)",
+                                  "errors": ["TypeError: x"]}, headers=H)
+    assert r.json["status"] == "ok"
+    assert wait_mail(n + 1) and "setup screen froze" in MAIL[-1][1] and MAIL[-1][0] == "mom@example.com"
+    assert C.post("/feedback", json={"text": "x"}).status_code == 401
+    gw._RELAY["home01"] = dict(gw._RELAY.get("home01") or {}, power_low_now=True, at=time.time())
+    lines = gw.fleet_lines()
+    assert any("home01" in l and "POWER LOW NOW" in l for l in lines), lines
+    t = time.mktime((2026, 12, 5, gw.DIGEST_HOUR_UTC, 1, 0, 0, 0, 0)) - time.timezone
+    n = len(MAIL)
+    assert gw.fleet_digest(t) is True and gw.fleet_digest(t + 60) is False          # once a day, no request needed
+    assert wait_mail(n + 1) and "need a look" in MAIL[-1][1]
+
+
 if __name__ == "__main__":
     test_everything()
     test_members_and_account_deletion()
     test_relay_reports_setup_progress()
+    test_problem_reports_and_fleet_digest()
     print("ok: %d emails sent" % len(MAIL))
     smtp.stop()
