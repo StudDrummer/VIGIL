@@ -44,3 +44,15 @@ try:
 finally:
     socket.getaddrinfo = real
 print("DNS PASS")
+
+# WIFI_FROM_APP_V1: a Wi-Fi the app sent through the cloud is saved by the box, then the file is gone
+import json, tempfile as _t  # noqa: E402
+ws.ADD_WIFI_FILE = os.path.join(_t.mkdtemp(), "add-wifi.json")
+json.dump([{"ssid": "Hospital", "password": "ward-7-guest"}], open(ws.ADD_WIFI_FILE, "w"))
+calls.clear()
+ws.sh = lambda *c, timeout=30: (calls.append(c) or (0, ""))
+assert ws.take_wifi_from_app() == 1 and not os.path.exists(ws.ADD_WIFI_FILE)
+add = next(c for c in calls if c[:3] == ("nmcli", "connection", "add"))
+assert "Hospital" in add and "ward-7-guest" in add and "wlan0" in add
+assert ws.take_wifi_from_app() == 0
+print("WIFI FROM APP PASS")

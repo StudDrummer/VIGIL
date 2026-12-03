@@ -644,10 +644,38 @@ def relay_status_post(site_id):
         pass
     if open_setup:
         audit("box_setup_opened", site_id=site_id)
-    return jsonify({"status": "ok", "open_setup": open_setup})
+    add = [w for w in _RELAY_WIFI.pop(site_id, []) if time.time() - w["at"] < 3600]
+    if add:
+        audit("box_wifi_sent", site_id=site_id)
+    return jsonify({"status": "ok", "open_setup": open_setup,
+                    "add_wifi": [{"ssid": w["ssid"], "password": w["password"]} for w in add]})
 
 
 _RELAY_CMD = {}
+_RELAY_WIFI = {}     # WIFI_FROM_APP_V1: {site: [{"ssid", "password", "at"}]}, held in memory only
+
+
+@app.route("/auth/site/<site_id>/relay/wifi", methods=["POST"])
+@require_user
+def relay_add_wifi(site_id):
+    """WIFI_FROM_APP_V1: save a Wi-Fi on a box that is online, from the app, without joining the box's
+    setup Wi-Fi: the next home's Wi-Fi before it travels, or a hospital's new password before the old
+    one stops working. Delivered with the box's next report (within about 10 s); never stored on disk."""
+    if not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can change the box"}), 403
+    b = request.get_json(silent=True) or {}
+    ssid = str(b.get("ssid") or "").strip()
+    pw = str(b.get("password") or "")
+    if not ssid or len(ssid) > 32 or (pw and not 8 <= len(pw) <= 63):
+        return jsonify({"status": "error", "reason": "Check the Wi-Fi name, and that the password has 8 to 63 characters."}), 400
+    r = _RELAY.get(site_id) or {}
+    online = bool(r.get("at")) and time.time() - r["at"] < 45
+    if not online:
+        return jsonify({"status": "error", "reason": "The box is not online right now, so it cannot be sent there. Use Set up the box instead."}), 409
+    q = [w for w in _RELAY_WIFI.get(site_id, []) if w["ssid"] != ssid]
+    _RELAY_WIFI[site_id] = q + [{"ssid": ssid, "password": pw, "at": time.time()}]
+    audit("box_wifi_queued", site_id=site_id)
+    return jsonify({"status": "ok"})
 
 
 @app.route("/auth/site/<site_id>/relay/open-setup", methods=["POST"])

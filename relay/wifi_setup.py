@@ -299,6 +299,34 @@ REBOOT_FILE = os.environ.get("VIGIL_LAST_REBOOT", "/var/lib/vigil-relay/last_reb
 NET = {"offline_since": None, "level": 0, "hotspot_since": None, "retries_fixed": set(),
        "gone_checked": False, "local_since": None, "forced_until": 0.0, "ever_online": False, "cant_join": False}
 OPEN_SETUP_FLAG = os.environ.get("VIGIL_OPEN_SETUP_FLAG", "/run/vigil-relay/open-setup")
+ADD_WIFI_FILE = os.environ.get("VIGIL_ADD_WIFI_FILE", "/run/vigil-relay/add-wifi.json")
+
+
+def save_wifi(ssid, password):
+    """Saves a Wi-Fi on the box (as add_wifi.sh does) without leaving the one it is on."""
+    name = "vigil-wifi-" + ssid
+    sh("nmcli", "connection", "delete", name)
+    cmd = ["nmcli", "connection", "add", "type", "wifi", "ifname", "wlan0", "con-name", name, "ssid", ssid,
+           "connection.autoconnect", "yes", "connection.autoconnect-priority", "10",
+           "connection.autoconnect-retries", "0", "802-11-wireless.powersave", "2"]
+    if password:
+        cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+    rc, out = sh(*cmd)
+    print("[wifi-setup] saved Wi-Fi %r from the app%s" % (ssid, "" if rc == 0 else ": FAILED " + out.strip()[:80]), flush=True)
+    return rc == 0
+
+
+def take_wifi_from_app():
+    """WIFI_FROM_APP_V1: Wi-Fi networks the app sent through VIGIL Cloud while the box was online."""
+    try:
+        with open(ADD_WIFI_FILE) as f:
+            nets = json.load(f)
+        os.remove(ADD_WIFI_FILE)
+    except (OSError, ValueError):
+        return 0
+    return sum(1 for n in nets if n.get("ssid") and save_wifi(str(n["ssid"]), str(n.get("password") or "")))
+
+
 FORCED_S = 15 * 60          # OPEN_SETUP_V1: asked from the app: the setup Wi-Fi stays up this long
 STEP_ASIDE_S = 240          # STAY_CONNECTED_V1: with a saved Wi-Fi, the hotspot looks for it every 4 minutes,
                             # so a box comes back by itself within minutes when the Wi-Fi returns
@@ -416,6 +444,7 @@ def tick(now=None):
     now = now or time.time()
     if STATE["joining"]:
         return "joining"
+    take_wifi_from_app()
     ready = has_camera_account()
     saved = known_wifi()
     # OPEN_SETUP_V1: the owner tapped "Change Wi-Fi" or "Set up a new camera" in the VIGIL app

@@ -64,7 +64,7 @@ import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // P
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (12)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (13)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -795,7 +795,7 @@ function ChainNode({label,detail,state}:{label:string;detail?:string;state:'wait
 //   (VIGIL-<camera id>, as on the card and the sticker), it can always go back or close, it never
 //   sends people to the Tapo app when their camera already works, and when the phone cannot join
 //   the box it says exactly why and offers the next way in.
-type BoxStep='start'|'light'|'camera'|'tapo'|'connect'|'wifi'|'live';
+type BoxStep='start'|'light'|'camera'|'tapo'|'connect'|'wifi'|'live'|'save';
 const HOTSPOT_ERR:{[k:string]:string}={
   '1':"That Wi-Fi name is not valid.",'2':"The setup code did not work as the box's Wi-Fi password. Check it against the card.",
   '7':"The iPhone asked to join and Cancel was tapped.",'9':"The iPhone is still trying. Wait a moment.",
@@ -824,6 +824,9 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState<string|null>(null);
   const [liveS,setLiveS]=useState(0);
+  const [svName,setSvName]=useState('');           // WIFI_FROM_APP_V1
+  const [svPw,setSvPw]=useState('');
+  const [svDone,setSvDone]=useState('');
   const [relay,setRelay]=useState<any>(null);
   const [first,setFirst]=useState<string|null>(null);
   const [done,setDone]=useState(false);
@@ -862,7 +865,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   // a box that is online: ask it (through VIGIL Cloud) to open its setup Wi-Fi for 15 minutes
   const openSetupOnBox=async()=>{
     try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/open-setup`,{},gh);setAskedBox(true);
-      setReadyAt(Date.now()+45000);tries.current=0;}
+      setReadyAt(Date.now()+60000);tries.current=0;}
     catch(e:any){setErr(e?.response?.data?.reason||'Could not reach VIGIL. Check the internet on this phone.');}
   };
   // ONLINE_FIRST_V1: a box that is online (for example on Wi-Fi but still without a camera account)
@@ -911,9 +914,9 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       setTimeout(()=>setJoinState(s0=>s0==='looking'?'failed':s0),25000);
     }catch(e:any){
       const code=String(e?.code);
-      if(readyAt&&tries.current<4&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
+      if(tries.current<6&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
         tries.current++;setJoinState('joining');
-        setJoinMsg(`${boxSsid} is not on yet. Trying again in 15 seconds (${tries.current} of 4).`);
+        setJoinMsg(`${boxSsid} is not on yet. Trying again in 15 seconds (${tries.current} of 6).`);
         setTimeout(()=>joinRef.current(),15000);return;}
       setJoinState('failed');setJoinMsg(HOTSPOT_ERR[code]||null);}
   };
@@ -955,7 +958,13 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     }catch(e:any){setErr(e?.response?.data?.reason||`Could not reach the box. Check this phone is still on ${boxSsid}.`);}
     finally{setBusy(false);}
   };
-  const copy=(t:string)=>Share.share({message:t}).catch(()=>{});
+  // COPY_V1: Copy puts the text on the clipboard (no share sheet) and says so
+  const [copied,setCopied]=useState('');
+  const copy=(t:string)=>{
+    const cb=(require('react-native') as any).Clipboard;
+    if(cb?.setString){cb.setString(t);setCopied(t);setTimeout(()=>setCopied(c=>c===t?'':c),2000);}
+    else Share.share({message:t}).catch(()=>{});
+  };
   const Title=({t,sub}:{t:string;sub?:string})=>(<View style={{alignItems:'center',marginTop:6}}>
     <Text style={{color:C.text,fontSize:28,fontWeight:'700',letterSpacing:-0.4,textAlign:'center'}}>{t}</Text>
     {!!sub&&<Text style={{color:C.sub,fontSize:16,marginTop:8,lineHeight:23,textAlign:'center',maxWidth:340}}>{sub}</Text>}</View>);
@@ -963,7 +972,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     <TouchableOpacity onPress={()=>copy(value)} style={{flexDirection:'row',alignItems:'center',marginTop:8,padding:12,borderRadius:12,backgroundColor:C.bg,borderWidth:1,borderColor:C.border}}>
       <Text style={{color:C.sub,fontSize:14,width:84}}>{label}</Text>
       <Text selectable style={{color:C.text,fontSize:18,fontWeight:'700',flex:1,letterSpacing:0.5}}>{value}</Text>
-      <Text style={{color:C.blue,fontSize:14}}>Copy</Text></TouchableOpacity>);
+      <Text style={{color:copied===value?C.green:C.blue,fontSize:14,fontWeight:copied===value?'700':'400'}}>{copied===value?'Copied':'Copy'}</Text></TouchableOpacity>);
   const Step=({n,children}:{n:number;children:any})=>(
     <View style={{flexDirection:'row',marginTop:16}}>
       <View style={{width:26,height:26,borderRadius:12,backgroundColor:C.green+'22',alignItems:'center',justifyContent:'center',marginRight:12}}>
@@ -1007,6 +1016,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
         <Text style={{color:C.sub,fontSize:15,marginTop:18,fontWeight:'600'}}>What do you want to do?</Text>
         <Choice title="Move it to a different Wi-Fi" sub="New router, new house, or a better network." onPress={()=>{setPath('existing');save({path:'existing'});openSetupOnBox();go('connect');}}/>
         <Choice title="Use it with a new camera" sub="The camera was replaced, or never worked." onPress={()=>{openSetupOnBox();go('camera');}}/>
+        <Choice title="Save a Wi-Fi for later" sub="Where it is going next, or a new password before the old one stops. No setup Wi-Fi needed." onPress={()=>go('save')}/>
         <Choice title="Nothing, it is fine" onPress={onSkip}/>
       </>):(<>
         <View style={[s.card,{marginTop:18}]}>
@@ -1127,6 +1137,30 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       <TouchableOpacity disabled={busy||!ssid} onPress={send} style={[s.btnPrimary,{marginTop:18,paddingVertical:18,opacity:busy||!ssid?0.5:1}]}>
         {busy?<ActivityIndicator color="#000"/>:<Text style={[s.btnPrimaryTxt,{fontSize:18}]}>Connect the box</Text>}</TouchableOpacity>
     </Animated.View>);
+    case 'save':return(<>
+      <View style={{alignItems:'center',marginTop:6,height:120,justifyContent:'center'}}><BoxArt size={130} led="steady"/></View>
+      <Label/>
+      <Title t="Save a Wi-Fi on the box" sub="Sent through VIGIL to the box now, while it is online. It joins this Wi-Fi by itself whenever it is in range, and keeps the ones it has."/>
+      {svDone?<View style={[s.card,{marginTop:18}]}>
+        <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>Saved "{svDone}" on the box</Text>
+        <Text style={{color:C.sub,fontSize:14,marginTop:6,lineHeight:20}}>Nothing else to do. When the box is plugged in where "{svDone}" is, it goes online by itself.</Text>
+        <TouchableOpacity onPress={()=>{setSvDone('');setSvName('');setSvPw('');}} style={{marginTop:12}}><Text style={{color:C.blue,fontSize:15}}>Save another</Text></TouchableOpacity>
+      </View>:<>
+        <TextInput value={svName} onChangeText={setSvName} placeholder="Wi-Fi name, exactly" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false}
+          style={{color:C.text,fontSize:17,padding:14,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border,marginTop:18}}/>
+        <TextInput value={svPw} onChangeText={setSvPw} placeholder="Its password" placeholderTextColor={C.muted} secureTextEntry={!showPw} autoCapitalize="none" autoCorrect={false}
+          style={{color:C.text,fontSize:17,padding:14,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border,marginTop:10}}/>
+        <TouchableOpacity onPress={()=>setShowPw(v=>!v)} style={{alignSelf:'flex-end',paddingTop:8}}><Text style={{color:C.sub,fontSize:13}}>{showPw?'Hide password':'Show password'}</Text></TouchableOpacity>
+        <Text style={{color:C.muted,fontSize:13,marginTop:8,lineHeight:18}}>Use the Wi-Fi's 2.4 GHz name if it has two. Hotel and hospital guest Wi-Fi with a sign-in page will not work.</Text>
+        <TouchableOpacity disabled={busy||!svName.trim()} onPress={async()=>{
+          setBusy(true);setErr(null);
+          try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/wifi`,{ssid:svName.trim(),password:svPw},gh);setSvDone(svName.trim());}
+          catch(e:any){setErr(e?.response?.data?.reason||'Could not reach VIGIL. Check the internet on this phone.');}
+          finally{setBusy(false);}
+        }} style={[s.btnPrimary,{marginTop:18,paddingVertical:18,opacity:busy||!svName.trim()?0.5:1}]}>
+          {busy?<ActivityIndicator color="#000"/>:<Text style={[s.btnPrimaryTxt,{fontSize:18}]}>Save on the box</Text>}</TouchableOpacity>
+      </>}
+    </>);
     default:return(<>
       {done?(<>
         <View style={{alignItems:'center',marginTop:4}}><Burst/></View>

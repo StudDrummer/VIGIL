@@ -197,6 +197,13 @@ def test_relay_reports_setup_progress():
     assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["open_setup"] is True
     assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["open_setup"] is False
     assert C.get("/auth/site/home01/members", headers=H).json["setup_code"]     # the owner sees the box password
+    # WIFI_FROM_APP_V1: the owner saves a Wi-Fi on the online box; it goes out once, with the next report
+    assert C.post("/auth/site/home01/relay/wifi", json={"ssid": "Hospital", "password": "short"}, headers=H).status_code == 400
+    assert C.post("/auth/site/home01/relay/wifi", json={"ssid": "Hospital", "password": "x"}, headers={"X-VIGIL-Key": other}).status_code == 403
+    assert C.post("/auth/site/home01/relay/wifi", json={"ssid": "Hospital", "password": "ward-7-guest"}, headers=H).json["status"] == "ok"
+    got = C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["add_wifi"]
+    assert got == [{"ssid": "Hospital", "password": "ward-7-guest"}], got
+    assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["add_wifi"] == []
 
 
 if __name__ == "__main__":

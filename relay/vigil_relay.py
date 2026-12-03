@@ -122,6 +122,7 @@ class Light:
 
 _REPORT = {"last": 0.0, "state": None}
 OPEN_SETUP_FLAG = "/run/vigil-relay/open-setup"
+ADD_WIFI_FILE = "/run/vigil-relay/add-wifi.json"
 
 
 def wifi_info():
@@ -169,7 +170,16 @@ def report(kw):
             reply = urllib.request.urlopen(req, timeout=8).read()
             # OPEN_SETUP_V1: the owner asked, in the app, to change this box's Wi-Fi or camera:
             # wifi_setup.py opens the box's setup Wi-Fi for 15 minutes.
-            if json.loads(reply.decode() or "{}").get("open_setup"):
+            rj = json.loads(reply.decode() or "{}")
+            # WIFI_FROM_APP_V1: a Wi-Fi saved from the app; wifi_setup.py (root) adds it to the box
+            if rj.get("add_wifi"):
+                os.makedirs(os.path.dirname(ADD_WIFI_FILE), exist_ok=True)
+                fd = os.open(ADD_WIFI_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump(rj["add_wifi"], f)
+                os.replace(ADD_WIFI_FILE + ".tmp", ADD_WIFI_FILE)
+                log("the VIGIL app sent %d Wi-Fi network(s) to save" % len(rj["add_wifi"]))
+            if rj.get("open_setup"):
                 os.makedirs(os.path.dirname(OPEN_SETUP_FLAG), exist_ok=True)
                 with open(OPEN_SETUP_FLAG, "w") as f:
                     f.write(str(int(time.time())))
