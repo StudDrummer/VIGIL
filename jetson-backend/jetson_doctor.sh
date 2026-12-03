@@ -144,7 +144,11 @@ for s in $SERVICES; do
     since=$(systemctl show $s -p ActiveEnterTimestamp --value)
     n=$(systemctl show $s -p NRestarts --value 2>/dev/null)
     ok "$s running since $since${n:+, restarted $n times}"
-    [ "${n:-0}" -gt 20 ] 2>/dev/null && warn "$s keeps crashing and restarting: journalctl -u $s -n 80 --no-pager"
+    # the count only resets on a manual restart: warn only if it is restarting NOW (up less than a day)
+    up_s=$(( $(date +%s) - $(date -d "$since" +%s 2>/dev/null || date +%s) ))
+    if [ "${n:-0}" -gt 20 ] 2>/dev/null && [ "$up_s" -lt 86400 ]; then
+      warn "$s keeps restarting: tail -80 $DEST/camera.log | grep -a -i 'stall\|error\|traceback'"
+    fi
   else
     bad "$s is $a"
     journalctl -u $s -b -n 6 --no-pager -o cat 2>/dev/null | sed 's/^/        /'
