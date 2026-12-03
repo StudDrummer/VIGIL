@@ -644,15 +644,31 @@ def relay_status_post(site_id):
         pass
     if open_setup:
         audit("box_setup_opened", site_id=site_id)
+    loc = _RELAY_LOC.pop(site_id, None)
+    locate = bool(loc and time.time() - loc < 120)
     add = [w for w in _RELAY_WIFI.pop(site_id, []) if time.time() - w["at"] < 3600]
     if add:
         audit("box_wifi_sent", site_id=site_id)
-    return jsonify({"status": "ok", "open_setup": open_setup,
+    return jsonify({"status": "ok", "open_setup": open_setup, "locate": locate,
                     "add_wifi": [{"ssid": w["ssid"], "password": w["password"]} for w in add]})
 
 
 _RELAY_CMD = {}
 _RELAY_WIFI = {}     # WIFI_FROM_APP_V1: {site: [{"ssid", "password", "at"}]}, held in memory only
+_RELAY_LOC = {}
+
+
+@app.route("/auth/site/<site_id>/relay/locate", methods=["POST"])
+@require_user
+def relay_locate(site_id):
+    """LOCATE_V1: "Find this box": its light flashes three times quickly, over and over, for a minute,
+    so the family can tell which box belongs to which camera."""
+    if not (_role(site_id) or g.is_admin):
+        return jsonify({"status": "error"}), 403
+    r = _RELAY.get(site_id) or {}
+    online = bool(r.get("at")) and time.time() - r["at"] < 45
+    _RELAY_LOC[site_id] = time.time()
+    return jsonify({"status": "ok", "box_online": online})
 
 
 @app.route("/auth/site/<site_id>/relay/wifi", methods=["POST"])

@@ -204,6 +204,11 @@ def test_relay_reports_setup_progress():
     got = C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["add_wifi"]
     assert got == [{"ssid": "Hospital", "password": "ward-7-guest"}], got
     assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["add_wifi"] == []
+    # LOCATE_V1: any member can make the box flash; heard once
+    assert C.post("/auth/site/home01/relay/locate", headers={"X-VIGIL-Key": other}).status_code == 403
+    assert C.post("/auth/site/home01/relay/locate", headers=H).json["box_online"] is True
+    assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["locate"] is True
+    assert C.post("/relay/home01/status", json={"state": "sending"}, headers=k).json["locate"] is False
 
 
 if __name__ == "__main__":

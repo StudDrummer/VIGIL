@@ -827,6 +827,7 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
   const [svName,setSvName]=useState('');           // WIFI_FROM_APP_V1
   const [svPw,setSvPw]=useState('');
   const [svDone,setSvDone]=useState('');
+  const [locMsg,setLocMsg]=useState('');
   const [relay,setRelay]=useState<any>(null);
   const [first,setFirst]=useState<string|null>(null);
   const [done,setDone]=useState(false);
@@ -911,7 +912,12 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
     setJoinState('joining');
     try{await Hotspot.join(boxSsid,boxPw);setJoinState('looking');
       // iOS sometimes reports success without joining: if the box has not answered in 25 s, explain
-      setTimeout(()=>setJoinState(s0=>s0==='looking'?'failed':s0),25000);
+      // iOS sometimes says "joined" without joining (Apple forums): no box after 25 s -> join again
+      setTimeout(()=>{
+        if(foundOnce.current)return;
+        if(tries.current<6){tries.current++;setJoinMsg('Joining again...');joinRef.current();}
+        else setJoinState(s0=>s0==='looking'?'failed':s0);
+      },25000);
     }catch(e:any){
       const code=String(e?.code);
       if(tries.current<6&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
@@ -1006,6 +1012,15 @@ function BoxSetup({cfg,onDone,onSkip}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>v
       </View>
       <Label/>
       <Title t={`The box for ${siteName}`} sub={`Use the box whose sticker or card says ${boxSsid}. Each camera has its own box.`}/>
+      {/* LOCATE_V1 */}
+      <TouchableOpacity onPress={async()=>{
+          try{const r=await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/locate`,{},gh);
+            setLocMsg(r.data?.box_online?'Look for the box whose light flashes three times quickly, over and over. It does this for one minute.'
+              :`This box is not online, so it cannot flash. Its sticker and card say ${boxSsid}.`);}
+          catch(_e){setLocMsg('Could not reach VIGIL. Check the internet on this phone.');}
+        }} style={{alignSelf:'center',marginTop:10,padding:6}} accessibilityRole="button">
+        <Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Find this box</Text></TouchableOpacity>
+      {!!locMsg&&<Text style={{color:C.sub,fontSize:14,textAlign:'center',lineHeight:20,marginTop:2}}>{locMsg}</Text>}
       {cfg.sites.length>1&&<Text style={{color:C.muted,fontSize:13,marginTop:10,textAlign:'center',lineHeight:19}}>
         Setting up a different camera? Close this, switch cameras at the top of Today, and start again.</Text>}
       {boxWorking?(<>

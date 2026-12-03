@@ -68,6 +68,8 @@ class Light:
     PATTERNS = {"ok": None, "no_camera": (1.0, 1.0), "no_cloud": (0.15, 0.15),
                 "setup": "double", "starting": (0.5, 0.5)}
 
+    LOCATE_UNTIL = 0.0          # LOCATE_V1: "Find this box" in the app: a quick triple flash for a minute
+
     def __init__(self):
         self.state = "starting"
         self.path = None
@@ -109,6 +111,11 @@ class Light:
 
     def _run(self):
         while True:
+            if time.time() < Light.LOCATE_UNTIL:
+                for _ in range(3):
+                    self._set(True); time.sleep(0.07); self._set(False); time.sleep(0.07)
+                time.sleep(0.5)
+                continue
             p = self.PATTERNS.get(self.state)
             if p is None:
                 self._set(True); time.sleep(0.5)
@@ -179,6 +186,9 @@ def report(kw):
                     json.dump(rj["add_wifi"], f)
                 os.replace(ADD_WIFI_FILE + ".tmp", ADD_WIFI_FILE)
                 log("the VIGIL app sent %d Wi-Fi network(s) to save" % len(rj["add_wifi"]))
+            if rj.get("locate"):
+                Light.LOCATE_UNTIL = time.time() + 60
+                log("the VIGIL app asked to find this box: flashing the light for a minute")
             if rj.get("open_setup"):
                 os.makedirs(os.path.dirname(OPEN_SETUP_FLAG), exist_ok=True)
                 with open(OPEN_SETUP_FLAG, "w") as f:
