@@ -512,6 +512,25 @@ def cmd_issues(a):
             i["fp"], i["kind"], i["status"], i["people"], i["events"], i["last_seen"][5:16], i["title"][:80]))
 
 
+def cmd_flaps(a):
+    """STEADY_OFFLINE_V1: every time a camera went offline or came back, with why."""
+    import json as _j
+    f = os.path.join(DATA, "gateway", "camera_transitions.jsonl")
+    rows = []
+    try:
+        rows = [_j.loads(l) for l in open(f) if l.strip()]
+    except OSError:
+        pass
+    rows = [r for r in rows if not a.camera or r["site"] == a.camera][-a.n:]
+    if not rows:
+        print("No offline/online changes recorded yet (recording started with 'STEADY_OFFLINE_V1').")
+    for r in rows:
+        print("%s UTC  %-7s %-16s heartbeat %5ss ago  server %-11s box %-10s %s dBm  report %ss ago" % (
+            r["at"], r["site"], r["what"], r.get("heartbeat_age_s"),
+            "reachable" if r.get("camera_server_reachable") else "UNREACHABLE", r.get("box_state") or "-",
+            r.get("box_signal_dbm") or "-", r.get("box_report_age_s")))
+
+
 def cmd_tune(a):
     """CPU cores each camera's analysis may use (default 2)."""
     st = load()
@@ -671,6 +690,8 @@ def main():
     s.add_argument("--team-id", required=True); s.add_argument("--bundle-id", default="com.rushilmohan.vigilapp")
     s.set_defaults(f=cmd_apns)
     sub.add_parser("triage-token").set_defaults(f=cmd_triage_token)
+    s = sub.add_parser("flaps"); s.add_argument("camera", nargs="?"); s.add_argument("-n", type=int, default=40)
+    s.set_defaults(f=cmd_flaps)
     s = sub.add_parser("issues"); s.add_argument("--days", type=int, default=14)
     s.add_argument("--status", default="open,drafted"); s.set_defaults(f=cmd_issues)
     s = sub.add_parser("tune"); s.add_argument("--cpus", type=float, required=True); s.set_defaults(f=cmd_tune)

@@ -1275,19 +1275,57 @@ def _check_site(s):
     return d, age
 
 
-def watchdog_loop():
-    while True:
-        for s in list(sites().values()):
-            d, age = _check_site(s)
-            online = age is not None and age <= OFFLINE_AFTER_S
-            prev = _STATUS.get(s["id"], {})
-            now = time.time()
-            st = {"online": online, "checked": now, "age_s": age,
-                  "last_seen": (now - age) if (age is not None) else prev.get("last_seen")}
-            name = (_site_names().get(s["id"], (None,))[0]) or s.get("name", s["id"])   # SITE_NAMES_V1
-            if prev.get("online") is True and not online:
-                st["offline_since"] = now
-                st["last_push"] = now
+CONFIRM_CHECKS = int(os.environ.get("VIGIL_OFFLINE_CONFIRM_CHECKS", "2"))
+_TRANSITIONS_LOG = os.path.join(DATA_DIR, "camera_transitions.jsonl")
+
+
+def _note_transition(site_id, what, age, reach):
+    """STEADY_OFFLINE_V1: every offline / back-online change is written down with why, so a camera
+    that goes up and down can be diagnosed later (vigilctl flaps)."""
+    box = _RELAY.get(site_id) or {}
+    rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "site": site_id, "what": what,
+           "heartbeat_age_s": None if age is None else round(age), "camera_server_reachable": reach,
+           "box_state": box.get("state"), "box_signal_dbm": box.get("signal_dbm"), "box_wifi": box.get("wifi"),
+           "box_report_age_s": round(time.time() - box["at"]) if box.get("at") else None}
+    try:
+        with open(_TRANSITIONS_LOG, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def watchdog_tick(now=None):
+    """One check of every camera. STEADY_OFFLINE_V1:
+    - Not reaching the camera's server for a moment (a Tailscale or network blip, the server restarting
+      after an update) is not "offline": the age then counts from the last heartbeat actually seen.
+    - Offline is announced only when it is still offline on the next check too (one more minute), so a
+      single slow answer never sends an offline + back-online pair. Still within the pilot's 5 minutes.
+    - "Back online" is sent only if "offline" was sent."""
+    now = now or time.time()
+    for s in list(sites().values()):
+        d, age = _check_site(s)
+        prev = _STATUS.get(s["id"], {})
+        reach = bool(d)
+        if age is None and prev.get("last_seen"):
+            age = now - prev["last_seen"]          # unreachable now: count from the last real heartbeat
+        stale = not (age is not None and age <= OFFLINE_AFTER_S)
+        streak = (prev.get("stale_streak", 0) + 1) if stale else 0
+        st = {"checked": now, "age_s": age, "stale_streak": streak, "reachable": reach,
+              "last_seen": (now - age) if (age is not None and reach) else prev.get("last_seen")}
+        name = (_site_names().get(s["id"], (None,))[0]) or s.get("name", s["id"])   # SITE_NAMES_V1
+        was = prev.get("online")
+        if not stale:
+            st["online"] = True
+            if was is False and prev.get("announced"):
+                _note_transition(s["id"], "back online", age, reach)
+                _alert_site(s, "VIGIL: monitoring restored",
+                            "The camera '%s' is back online." % name, priority="default")
+                _email_site(s, "VIGIL: camera back online (%s)" % name,
+                            "The camera '%s' is working again.\n\n- VIGIL" % name)
+        elif was is True:
+            if streak >= CONFIRM_CHECKS:
+                st.update(online=False, offline_since=now, last_push=now, announced=True)
+                _note_transition(s["id"], "offline", age, reach)
                 _alert_site(s, "VIGIL: monitoring offline",
                       "The camera '%s' stopped sending data. Falls will not be detected until it is back. "
                       "Check its power and Wi-Fi." % name, priority="urgent")
@@ -1296,32 +1334,36 @@ def watchdog_loop():
                             "Please check that the camera and the small VIGIL box next to it are plugged in, and that "
                             "the Wi-Fi is working. Unplugging both for 10 seconds and plugging them back in fixes most "
                             "problems.\n\n- VIGIL" % name)
-            elif not online and prev.get("online") is False:
-                st["offline_since"] = prev.get("offline_since", now)
-                st["last_push"] = prev.get("last_push", now)
-                if now - st["last_push"] > 3600:
-                    st["last_push"] = now
-                    _alert_site(s, "VIGIL: still offline",
-                          "The camera '%s' has been offline for %d minutes." %
-                          (name, (now - st["offline_since"]) / 60))
-            elif not online and prev.get("online") is None:
-                # Never seen online since the gateway started: warn once after 15 min.
-                st["first_check"] = prev.get("first_check", now)
-                if now - st["first_check"] > 900:
-                    st["online"] = False
-                    st["offline_since"] = st["first_check"]
-                    st["last_push"] = now
-                    _alert_site(s, "VIGIL: camera not connected",
-                          "The camera '%s' has not sent any data. Falls will not be detected until it does. "
-                          "Check its power, Wi-Fi and RTMP settings." % name, priority="urgent")
-                else:
-                    st["online"] = None
-            elif online and prev.get("online") is False:
-                _alert_site(s, "VIGIL: monitoring restored",
-                      "The camera '%s' is back online." % name, priority="default")
-                _email_site(s, "VIGIL: camera back online (%s)" % name,
-                            "The camera '%s' is working again.\n\n- VIGIL" % name)
-            _STATUS[s["id"]] = st
+            else:
+                st["online"] = True                 # one stale check: wait for the next before saying anything
+        elif was is False:
+            st.update(online=False, offline_since=prev.get("offline_since", now),
+                      last_push=prev.get("last_push", now), announced=prev.get("announced", False))
+            if now - st["last_push"] > 3600:
+                st["last_push"] = now
+                _alert_site(s, "VIGIL: still offline",
+                      "The camera '%s' has been offline for %d minutes." %
+                      (name, (now - st["offline_since"]) / 60))
+        else:
+            # Never seen online since the gateway started: warn once after 15 min.
+            st["first_check"] = prev.get("first_check", now)
+            if now - st["first_check"] > 900:
+                st.update(online=False, offline_since=st["first_check"], last_push=now, announced=True)
+                _note_transition(s["id"], "never connected", age, reach)
+                _alert_site(s, "VIGIL: camera not connected",
+                      "The camera '%s' has not sent any data. Falls will not be detected until it does. "
+                      "Check its power, Wi-Fi and RTMP settings." % name, priority="urgent")
+            else:
+                st["online"] = None
+        _STATUS[s["id"]] = st
+
+
+def watchdog_loop():
+    while True:
+        try:
+            watchdog_tick()
+        except Exception as e:
+            print("[watchdog] %s" % e, flush=True)
         try:
             fleet_digest()
         except Exception as e:
