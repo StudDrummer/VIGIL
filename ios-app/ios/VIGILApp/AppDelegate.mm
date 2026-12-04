@@ -4,7 +4,12 @@
 #import <React/RCTBundleURLProvider.h>
 #import <React/RCTLinkingManager.h>
 #import <React/RCTBridgeModule.h>
+#import <React/RCTViewManager.h>
+#import <React/RCTConvert.h>
 #import <UserNotifications/UserNotifications.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 // APPLE_PUSH_V1: alerts arrive as notifications from the VIGIL app itself.
 // Needs the Push Notifications capability (paid Apple Developer team). Without
@@ -80,6 +85,139 @@ RCT_EXPORT_METHOD(openSettings)
 }
 @end
 
+// HAPTICS_V1: the small taps iOS apps give on real moments (a save, a camera switch, a fall alert).
+// Only those moments; never on every button.
+@interface VIGILHaptics : NSObject <RCTBridgeModule>
+@end
+
+@implementation VIGILHaptics
+RCT_EXPORT_MODULE();
++ (BOOL)requiresMainQueueSetup { return NO; }
+
+RCT_EXPORT_METHOD(tap:(NSString *)kind)
+{
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if ([kind isEqualToString:@"success"] || [kind isEqualToString:@"warning"] || [kind isEqualToString:@"error"]) {
+      UINotificationFeedbackGenerator *g = [UINotificationFeedbackGenerator new];
+      [g prepare];
+      [g notificationOccurred:[kind isEqualToString:@"success"] ? UINotificationFeedbackTypeSuccess
+                              : [kind isEqualToString:@"warning"] ? UINotificationFeedbackTypeWarning
+                              : UINotificationFeedbackTypeError];
+    } else if ([kind isEqualToString:@"selection"]) {
+      UISelectionFeedbackGenerator *g = [UISelectionFeedbackGenerator new];
+      [g prepare];
+      [g selectionChanged];
+    } else {
+      UIImpactFeedbackGenerator *g = [[UIImpactFeedbackGenerator alloc] initWithStyle:
+        [kind isEqualToString:@"medium"] ? UIImpactFeedbackStyleMedium : UIImpactFeedbackStyleLight];
+      [g prepare];
+      [g impactOccurred];
+    }
+  });
+}
+@end
+
+// SF_SYMBOLS_V1: Apple's own icons (SF Symbols), drawn by iOS at the weight and size of the text
+// next to them, instead of hand-drawn or emoji icons.
+@interface VIGILSymbolView : UIImageView
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *weight;
+@property (nonatomic, assign) CGFloat size;
+@end
+
+@implementation VIGILSymbolView
+- (instancetype)init {
+  if ((self = [super init])) { self.contentMode = UIViewContentModeCenter; _size = 17; _weight = @"regular"; }
+  return self;
+}
+- (void)redraw {
+  if (!self.name.length) { self.image = nil; return; }
+  NSDictionary *w = @{@"ultralight": @(UIImageSymbolWeightUltraLight), @"thin": @(UIImageSymbolWeightThin),
+                      @"light": @(UIImageSymbolWeightLight), @"regular": @(UIImageSymbolWeightRegular),
+                      @"medium": @(UIImageSymbolWeightMedium), @"semibold": @(UIImageSymbolWeightSemibold),
+                      @"bold": @(UIImageSymbolWeightBold), @"heavy": @(UIImageSymbolWeightHeavy)};
+  UIImageSymbolConfiguration *c = [UIImageSymbolConfiguration configurationWithPointSize:self.size
+                                     weight:(UIImageSymbolWeight)[(w[self.weight] ?: w[@"regular"]) integerValue]];
+  self.image = [UIImage systemImageNamed:self.name withConfiguration:c];
+}
+- (void)setName:(NSString *)name { _name = [name copy]; [self redraw]; }
+- (void)setWeight:(NSString *)weight { _weight = [weight copy]; [self redraw]; }
+- (void)setSize:(CGFloat)size { _size = size; [self redraw]; }
+@end
+
+@interface VIGILSymbolManager : RCTViewManager
+@end
+
+@implementation VIGILSymbolManager
+RCT_EXPORT_MODULE(VIGILSymbol)
+- (UIView *)view { return [VIGILSymbolView new]; }
+RCT_EXPORT_VIEW_PROPERTY(name, NSString)
+RCT_EXPORT_VIEW_PROPERTY(weight, NSString)
+RCT_EXPORT_VIEW_PROPERTY(size, CGFloat)
+RCT_CUSTOM_VIEW_PROPERTY(color, UIColor, VIGILSymbolView)
+{
+  view.tintColor = json ? [RCTConvert UIColor:json] : nil;
+}
+@end
+
+// CRASH_CATCH_V1: crashes in iOS code (not only JavaScript) are noted on the phone at the moment
+// they happen and handed to the app the next time it opens, so "Report a problem" can send them.
+static NSString *VIGILCrashPath(void) {
+  NSString *dir = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+  [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  return [dir stringByAppendingPathComponent:@"vigil-native-crash.txt"];
+}
+static int gCrashFd = -1;
+static NSUncaughtExceptionHandler *gPrevExceptionHandler = NULL;
+static void VIGILOnException(NSException *e) {
+  NSArray *frames = [e.callStackSymbols subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)8, e.callStackSymbols.count))];
+  NSString *s = [NSString stringWithFormat:@"iOS exception %@: %@ | %@", e.name, e.reason,
+                 [frames componentsJoinedByString:@" | "]];
+  [s writeToFile:VIGILCrashPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  if (gPrevExceptionHandler) gPrevExceptionHandler(e);
+}
+static void VIGILOnSignal(int sig) {
+  if (gCrashFd >= 0) {   // only async-signal-safe calls in here
+    const char *m = sig == SIGSEGV ? "iOS crash: SIGSEGV (bad memory access)" : sig == SIGBUS ? "iOS crash: SIGBUS (bad memory access)"
+                  : sig == SIGABRT ? "iOS crash: SIGABRT (abort)" : sig == SIGILL ? "iOS crash: SIGILL" : "iOS crash: SIGFPE";
+    size_t n = 0; while (m[n]) n++;
+    ssize_t w = write(gCrashFd, m, n); (void)w;
+    close(gCrashFd); gCrashFd = -1;
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+static void VIGILInstallCrashCatch(void) {
+  gPrevExceptionHandler = NSGetUncaughtExceptionHandler();
+  NSSetUncaughtExceptionHandler(&VIGILOnException);
+  NSString *sigPath = [VIGILCrashPath() stringByAppendingString:@".sig"];
+  gCrashFd = open(sigPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+  int sigs[] = {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE};
+  for (int i = 0; i < 5; i++) signal(sigs[i], VIGILOnSignal);
+}
+
+@interface VIGILCrash : NSObject <RCTBridgeModule>
+@end
+
+@implementation VIGILCrash
+RCT_EXPORT_MODULE();
++ (BOOL)requiresMainQueueSetup { return NO; }
+// The crash noted last time (once), or nil.
+RCT_EXPORT_METHOD(take:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSString *p = VIGILCrashPath(), *ps = [p stringByAppendingString:@".sig"];
+  NSString *a = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+  NSString *b = [NSString stringWithContentsOfFile:ps encoding:NSUTF8StringEncoding error:nil];
+  [fm removeItemAtPath:p error:nil];
+  if (b.length) {   // empty the signal file but keep it open for the next crash
+    if (gCrashFd >= 0) { ftruncate(gCrashFd, 0); lseek(gCrashFd, 0, SEEK_SET); }
+  }
+  NSString *out = a.length ? a : (b.length ? b : nil);
+  resolve(out ?: [NSNull null]);
+}
+@end
+
 @interface AppDelegate () <UNUserNotificationCenterDelegate>
 @end
 
@@ -87,6 +225,7 @@ RCT_EXPORT_METHOD(openSettings)
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
 {
+  VIGILInstallCrashCatch();   // CRASH_CATCH_V1
   self.moduleName = @"VIGILApp";
   // You can add your custom initial props in the dictionary below.
   // They will be passed down to the ViewController used by React Native.

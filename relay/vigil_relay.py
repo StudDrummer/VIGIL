@@ -18,6 +18,7 @@ The green light on the board tells a non-technical person what is happening:
 """
 import ipaddress
 import json
+import re
 import os
 import socket
 import subprocess
@@ -577,7 +578,9 @@ def stream(cfg, ip, mode, light):
     def _err():
         for line in p.stderr:
             line = line.strip()
-            if line:
+            if line:   # SECURITY_V1: camera and stream passwords never reach the log
+                line = re.sub(r"://[^@/\s]+@", "://***@", line)
+                line = re.sub(r"(pass(word)?|passphrase|user)=[^&\s]+", r"\1=***", line)
                 errs.append(line[:200])
                 del errs[:-20]
     threading.Thread(target=_out, daemon=True).start()

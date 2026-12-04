@@ -19,7 +19,7 @@
  */
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import { Share, Linking, NativeModules,
+import { Share, Linking, NativeModules, AccessibilityInfo, Pressable, requireNativeComponent, UIManager,
   ActivityIndicator,
   Alert,
   ActionSheetIOS,
@@ -41,7 +41,7 @@ import { Share, Linking, NativeModules,
   Switch,
   Text,
   TextInput,
-  TouchableOpacity,
+  TouchableOpacity as RNTouchableOpacity,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -60,12 +60,23 @@ try {
 import axios from 'axios';
 import {launchImageLibrary,launchCamera} from 'react-native-image-picker';  // PHOTO_PICK_V1
 
+// ACCESSIBILITY_V1: text follows the iPhone's text size setting (Settings > Accessibility > Larger
+// Text), capped where the layout would break; every tappable thing is announced as a button.
+(Text as any).defaultProps={...((Text as any).defaultProps||{}),maxFontSizeMultiplier:1.7};
+(TextInput as any).defaultProps={...((TextInput as any).defaultProps||{}),maxFontSizeMultiplier:1.5};
+const TouchableOpacity=React.forwardRef<any,React.ComponentProps<typeof RNTouchableOpacity>>((p,ref)=>
+  <RNTouchableOpacity ref={ref} accessibilityRole={p.activeOpacity===1?undefined:'button'} {...p}/>) as unknown as typeof RNTouchableOpacity;
+// Reduce Motion: no looping or decorative movement for people who turned it off.
+let REDUCE_MOTION=false;
+AccessibilityInfo.isReduceMotionEnabled?.().then(v=>{REDUCE_MOTION=!!v;}).catch(()=>{});
+AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_MOTION=!!v;});
+
 // ─────────────────────────────────────────────
 // CONFIG
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (17)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (18)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -98,7 +109,7 @@ function pickCamera(cfg:CloudCfg,onPick:(id:string)=>void){
   const list=cfg.sites;
   const opts=[...list.map(x=>(x.id===cfg.siteId?'\u2713 ':'')+x.name+(x.home&&x.home!==x.name?` (${x.home})`:'')),'Cancel'];
   ActionSheetIOS.showActionSheetWithOptions({options:opts,cancelButtonIndex:opts.length-1,title:'Choose a camera'},
-    i=>{if(i<list.length&&list[i].id!==cfg.siteId)onPick(list[i].id);});
+    i=>{if(i<list.length&&list[i].id!==cfg.siteId){haptic('selection');crumb('camera switch');onPick(list[i].id);}});
 }
 function CameraPickerButton({cfg,onPick}:{cfg:CloudCfg|null;onPick:(id:string)=>void}){
   if(!cfg||cfg.sites.length<2)return null;
@@ -113,24 +124,163 @@ function CameraPickerButton({cfg,onPick}:{cfg:CloudCfg|null;onPick:(id:string)=>
 // numbers load (it took about 8 s: the camera check, then the people, then their day, one after another)
 const SITE_CACHE:{[site:string]:{persons?:any[];personToday?:any;alerts?:any[]}}={};
 
-// REPORT_PROBLEM_V1: the last app errors are kept (in memory and, for a crash, on the phone) and go
-// with "Report a problem"; a crash is sent by itself the next time the app opens.
+// HAPTICS_V1: the small taps iOS apps give on real moments only (saved, camera switched, fall alert).
+type HapticKind='success'|'warning'|'error'|'light'|'medium'|'selection';
+const haptic=(k:HapticKind='light')=>{try{NativeModules.VIGILHaptics?.tap(k);}catch(_e){}};
+
+// REPORT_PROBLEM_V1 + LEVEL3_V1 (the debugging loop): every crash, iOS crash, error and stop is caught
+// with the last 40 things the app did (screens, taps that matter, network calls and their results;
+// never passwords, tokens or health numbers), sent to VIGIL Cloud, grouped there by root cause, and
+// read by the triage agent, which drafts a failing test and the smallest fix for a person to review.
 const APP_ERRORS:string[]=[];
+const CRUMBS:string[]=[];
 const SK_CRASH='@vigil_pending_crash';
+const SK_CRUMBS='@vigil_crumbs_v1';
+const SK_ALIVE='@vigil_alive_v1';
+let REPORT_CFG:CloudCfg|null=null;
+let crumbSaveT:any=null;
+function crumb(what:string){
+  CRUMBS.push(`${new Date().toISOString().slice(11,19)} ${what}`.slice(0,200));
+  if(CRUMBS.length>40)CRUMBS.shift();
+  if(!crumbSaveT)crumbSaveT=setTimeout(()=>{crumbSaveT=null;AsyncStorage.setItem(SK_CRUMBS,JSON.stringify(CRUMBS)).catch(()=>{});},1500);
+}
+// What the app did before it last closed, read before this session writes over it.
+const PREV_CRUMBS:Promise<string[]>=AsyncStorage.getItem(SK_CRUMBS).then(v=>v?JSON.parse(v):[]).catch(()=>[]);
+// "Was VIGIL still open when it last ended?" (set while open, cleared when it goes to the background)
+const ALIVE_PREV:Promise<string|null>=AsyncStorage.getItem(SK_ALIVE).catch(()=>null)
+  .then(v=>{AsyncStorage.setItem(SK_ALIVE,'1').catch(()=>{});return v;});
+AppState.addEventListener('change',n=>{
+  if(n==='background')AsyncStorage.setItem(SK_ALIVE,'0').catch(()=>{});
+  else if(n==='active')AsyncStorage.setItem(SK_ALIVE,'1').catch(()=>{});
+  crumb(`app ${n}`);
+});
+const _netCrumb=(e:any)=>{
+  try{const c=e?.config||{};
+    const u=String(c.url||'').replace(/^https?:\/\/[^/]+/,'').split('?')[0].replace(/\/[0-9a-f-]{8,}/gi,'/N').replace(/\/\d+/g,'/N');
+    crumb(`net ${String(c.method||'get').toUpperCase()} ${u} -> ${e?.response?.status||e?.code||'failed'}`);}catch(_e){}
+  return Promise.reject(e);
+};
+axios.interceptors.response.use(r=>r,_netCrumb);
+AX.interceptors.response.use(r=>r,_netCrumb);
+function errLine(e:any,fatal=false){
+  const st=String(e?.stack||'').split('\n').map(l=>l.trim()).filter(l=>l.startsWith('at ')).slice(0,4);
+  return `${new Date().toISOString()} ${fatal?'FATAL ':''}${e?.message||String(e)}${st.length?' | '+st.join(' | '):''}`.slice(0,500);
+}
+const ERR_SENT=new Set<string>();
+function noteError(line:string){
+  APP_ERRORS.push(line);if(APP_ERRORS.length>20)APP_ERRORS.shift();
+  const key=line.replace(/^\S+\s/,'').slice(0,120);
+  if(REPORT_CFG&&!ERR_SENT.has(key)&&ERR_SENT.size<5){   // non-fatal errors: a few per session, grouped in the cloud
+    ERR_SENT.add(key);sendReport(REPORT_CFG,'',{kind:'error',errors:[line]}).catch(()=>{});
+  }
+}
 try{
   const EU=(globalThis as any).ErrorUtils;
   const prev=EU?.getGlobalHandler?.();
   EU?.setGlobalHandler?.((e:any,fatal?:boolean)=>{
-    const msg=`${new Date().toISOString()} ${fatal?'FATAL ':''}${e?.message||String(e)} ${String(e?.stack||'').split('\n').slice(0,4).join(' | ')}`;
-    APP_ERRORS.push(msg);if(APP_ERRORS.length>20)APP_ERRORS.shift();
-    if(fatal){try{AsyncStorage.setItem(SK_CRASH,JSON.stringify({msg,errors:APP_ERRORS.slice(-10)})).catch(()=>{});}catch(_e){}}
+    const msg=errLine(e,!!fatal);
+    if(fatal){
+      APP_ERRORS.push(msg);
+      try{AsyncStorage.setItem(SK_CRASH,JSON.stringify({msg,errors:APP_ERRORS.slice(-10),crumbs:CRUMBS.slice()})).catch(()=>{});}catch(_e){}
+    }else noteError(msg);
     prev?.(e,fatal);
   });
+  const HI=(globalThis as any).HermesInternal;
+  if(!__DEV__&&HI?.enablePromiseRejectionTracker){
+    HI.enablePromiseRejectionTracker({allRejections:true,
+      onUnhandled:(_id:number,err:any)=>noteError(errLine(err).replace(/^(\S+ )/,'$1Unhandled promise: ')),onHandled:()=>{}});
+  }
 }catch(_e){}
-async function sendReport(cfg:CloudCfg,text:string,crash=false,extra:string[]=[]){
-  return axios.post(`${cfg.gateway}/feedback`,{text,crash,site_id:cfg.siteId,app_version:APP_VERSION,
-    device:`${Platform.OS} ${Platform.Version}`,errors:[...extra,...APP_ERRORS.slice(-10)]},
+type ReportOpts={kind?:'report'|'crash'|'stopped'|'error';errors?:string[];crumbs?:string[];followUp?:string};
+async function sendReport(cfg:CloudCfg,text:string,o:ReportOpts={}){
+  const kind=o.kind||'report';
+  return axios.post(`${cfg.gateway}/feedback`,{text,kind,crash:kind==='crash',site_id:cfg.siteId,app_version:APP_VERSION,
+    device:`${Platform.OS} ${Platform.Version}`,follow_up:o.followUp,
+    errors:o.errors||(kind==='report'?APP_ERRORS.slice(-10):[]),crumbs:o.crumbs||CRUMBS.slice()},
     {timeout:10000,headers:{'X-VIGIL-Key':cfg.token}});
+}
+// What ended the last session, if it did not end normally: sent at once (nothing is lost), and for a
+// crash the person is asked what they were doing, which is added to that same report.
+async function sendLastCrash(cfg:CloudCfg):Promise<string|null>{
+  const [js,alive,prevCrumbs]=await Promise.all([AsyncStorage.getItem(SK_CRASH).catch(()=>null),ALIVE_PREV,PREV_CRUMBS]);
+  let nat:string|null=null;
+  try{nat=await NativeModules.VIGILCrash?.take?.();}catch(_e){}
+  if(js){
+    const d=JSON.parse(js);
+    const r=await sendReport(cfg,'',{kind:'crash',errors:[d.msg,...(d.errors||[]).filter((x:string)=>x!==d.msg)],crumbs:d.crumbs||prevCrumbs});
+    AsyncStorage.removeItem(SK_CRASH).catch(()=>{});
+    return r?.data?.report_id||null;
+  }
+  if(nat){
+    const r=await sendReport(cfg,'',{kind:'crash',errors:[nat],crumbs:prevCrumbs});
+    return r?.data?.report_id||null;
+  }
+  if(alive==='1'){   // ended while open with no crash caught: iOS stopped it (memory, a freeze) or a crash too early to note
+    await sendReport(cfg,'',{kind:'stopped',errors:['App ended while open without a caught crash (iOS stopped it: memory, a freeze, or an early iOS crash)'],crumbs:prevCrumbs});
+  }
+  return null;
+}
+// TOAST_V1: results show in place, at the bottom of the screen, instead of an alert to dismiss;
+// an action that can be taken back offers Undo for a few seconds instead of asking "Are you sure?".
+type ToastMsg={id:number;text:string;detail?:string;undo?:()=>void;ms:number};
+const TOAST_SUBS=new Set<(t:ToastMsg|null)=>void>();
+let toastN=0;
+function toast(text:string,o:{detail?:string;undo?:()=>void;ms?:number}={}){
+  const t={id:++toastN,text,detail:o.detail,undo:o.undo,ms:o.ms||(o.undo?6000:3000)};
+  TOAST_SUBS.forEach(f=>f(t));
+}
+function ToastHost(){
+  const [t,setT]=useState<ToastMsg|null>(null);
+  const y=useRef(new Animated.Value(120)).current;
+  useEffect(()=>{
+    let timer:any=null;
+    const f=(m:ToastMsg|null)=>{
+      clearTimeout(timer);setT(m);
+      if(m){AccessibilityInfo.announceForAccessibility?.(m.text);
+        Animated.spring(y,{toValue:0,useNativeDriver:true,friction:9}).start();
+        timer=setTimeout(()=>Animated.timing(y,{toValue:120,duration:200,useNativeDriver:true}).start(()=>setT(c=>c&&c.id===m.id?null:c)),m.ms);}
+    };
+    TOAST_SUBS.add(f);return()=>{TOAST_SUBS.delete(f);clearTimeout(timer);};
+  },[y]);
+  if(!t)return null;
+  return(<Animated.View pointerEvents="box-none" style={{position:'absolute',left:16,right:16,bottom:96,transform:[{translateY:y}]}}>
+    <View accessibilityLiveRegion="polite" style={{flexDirection:'row',alignItems:'center',backgroundColor:C.cardHi,borderRadius:14,borderCurve:'continuous',
+      paddingHorizontal:16,paddingVertical:12,shadowColor:'#000',shadowOpacity:0.4,shadowRadius:16,shadowOffset:{width:0,height:6}}}>
+      <View style={{flex:1}}>
+        <Text style={{color:C.text,fontSize:15,fontWeight:'600'}}>{t.text}</Text>
+        {!!t.detail&&<Text style={{color:C.sub,fontSize:13,marginTop:2,lineHeight:18}}>{t.detail}</Text>}
+      </View>
+      {!!t.undo&&<TouchableOpacity hitSlop={12} accessibilityRole="button" onPress={()=>{const u=t.undo;setT(null);u?.();haptic('light');}}
+        style={{marginLeft:12}}><Text style={{color:C.blue,fontSize:16,fontWeight:'700'}}>Undo</Text></TouchableOpacity>}
+    </View>
+  </Animated.View>);
+}
+
+// NATIVE_SHEETS_V1: iOS page sheets (swipe down to close) with Close at the top left, as iOS does.
+function SheetBar({onClose,title,closeLabel='Close',right}:{onClose:()=>void;title?:string;closeLabel?:string;right?:any}){
+  return(<View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingTop:14,paddingBottom:6,minHeight:52}}>
+    <TouchableOpacity onPress={onClose} hitSlop={12} accessibilityRole="button" style={{minWidth:64}}><Text style={{color:C.blue,fontSize:17}}>{closeLabel}</Text></TouchableOpacity>
+    {!!title&&<Text style={{color:C.text,fontSize:17,fontWeight:'600'}} accessibilityRole="header" numberOfLines={1}>{title}</Text>}
+    <View style={{minWidth:64,alignItems:'flex-end'}}>{right||null}</View>
+  </View>);
+}
+function CrashAsk({cfg,reportId,onClose}:{cfg:CloudCfg;reportId:string;onClose:()=>void}){
+  const [text,setText]=useState('');
+  const [busy,setBusy]=useState(false);
+  return(<Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <View style={{flex:1,backgroundColor:C.bg,padding:20}}>
+      <View style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center'}}>
+        <TouchableOpacity onPress={onClose} accessibilityRole="button" hitSlop={12}><Text style={{color:C.blue,fontSize:17}}>Not now</Text></TouchableOpacity>
+        <TouchableOpacity disabled={!text.trim()||busy} accessibilityRole="button" hitSlop={12} onPress={async()=>{
+          setBusy(true);try{await sendReport(cfg,text.trim(),{followUp:reportId});haptic('success');}catch(_e){}onClose();}}>
+          <Text style={{color:text.trim()?C.blue:C.muted,fontSize:17,fontWeight:'600'}}>Send</Text></TouchableOpacity>
+      </View>
+      <Text style={{color:C.text,fontSize:22,fontWeight:'700',marginTop:24}} accessibilityRole="header">VIGIL closed unexpectedly</Text>
+      <Text style={{color:C.sub,fontSize:16,lineHeight:22,marginTop:8}}>The technical details were already sent, and monitoring was not affected. If you remember what you were doing just before, it helps find the cause.</Text>
+      <TextInput value={text} onChangeText={setText} multiline autoFocus placeholder="For example: I opened Grandpa's page" placeholderTextColor={C.muted}
+        style={{color:C.text,fontSize:16,minHeight:110,textAlignVertical:'top',padding:12,marginTop:16,backgroundColor:C.card,borderRadius:12,borderCurve:'continuous'}}/>
+    </View>
+  </Modal>);
 }
 function ReportProblem({cfg}:{cfg:CloudCfg}){
   const [open,setOpen]=useState(false);
@@ -138,7 +288,7 @@ function ReportProblem({cfg}:{cfg:CloudCfg}){
   const [state,setState]=useState<'idle'|'sending'|'sent'|'error'>('idle');
   if(!open)return(
     <TouchableOpacity onPress={()=>{setOpen(true);setState('idle');}} style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14}}>
-      <Text style={{color:C.text,fontSize:15}}>Report a problem</Text><Text style={{color:C.muted,fontSize:15}}>{'›'}</Text></TouchableOpacity>);
+      <Text style={{color:C.text,fontSize:15}}>Report a problem</Text><Glyph name="chevron" color={C.muted} size={14}/></TouchableOpacity>);
   return(<View style={{padding:16}}>
     {state==='sent'?<>
       <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Sent. Thank you.</Text>
@@ -152,7 +302,7 @@ function ReportProblem({cfg}:{cfg:CloudCfg}){
       <View style={{flexDirection:'row',gap:10,marginTop:10}}>
         <TouchableOpacity onPress={()=>setOpen(false)} style={[s.btnPrimary,{flex:1,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}><Text style={[s.btnPrimaryTxt,{color:C.text}]}>Cancel</Text></TouchableOpacity>
         <TouchableOpacity disabled={!text.trim()||state==='sending'} onPress={async()=>{
-          setState('sending');try{await sendReport(cfg,text.trim());setState('sent');}catch(_e){setState('error');}}}
+          setState('sending');try{await sendReport(cfg,text.trim());setState('sent');haptic('success');}catch(_e){setState('error');haptic('error');}}}
           style={[s.btnPrimary,{flex:1,opacity:!text.trim()||state==='sending'?0.5:1}]}>
           {state==='sending'?<ActivityIndicator color="#000"/>:<Text style={s.btnPrimaryTxt}>Send</Text>}</TouchableOpacity>
       </View>
@@ -216,22 +366,23 @@ function LiveImage({style,resizeMode}:{style:any;resizeMode:'cover'|'contain'}){
   };
   return <View style={style}>{layer('a')}{layer('b')}</View>;
 }
-Animated.loop(
-  Animated.sequence([
-    Animated.timing(LIVE_PULSE,{toValue:1.15,duration:600,useNativeDriver:true}),
-    Animated.timing(LIVE_PULSE,{toValue:1,duration:600,useNativeDriver:true}),
-  ]),
-).start();
+AccessibilityInfo.isReduceMotionEnabled?.().then(rm=>{if(rm)return;
+  Animated.loop(
+    Animated.sequence([
+      Animated.timing(LIVE_PULSE,{toValue:1.15,duration:600,useNativeDriver:true}),
+      Animated.timing(LIVE_PULSE,{toValue:1,duration:600,useNativeDriver:true}),
+    ]),
+  ).start();}).catch(()=>{});
 
 // ─────────────────────────────────────────────
 // COLORS
 // ─────────────────────────────────────────────
 const C = {
-  bg:'#050807', card:'#0F1613', cardHi:'#141D19', fill:'#1A2420',
+  bg:'#050807', card:'#121A16', cardHi:'#18221D', fill:'#1E2924',   // cards a step lighter than the page, so no outlines are needed
   border:'#24312B', hair:'rgba(255,255,255,0.07)',
   text:'#F2F6F3', sub:'#A3B0A9', muted:'#84918A',
   green:'#32D74B', red:'#FF453A', orange:'#FF9F0A',
-  blue:'#0A84FF', purple:'#BF5AF2', teal:'#3DD6E3',
+  blue:'#409CFF', purple:'#BF5AF2', teal:'#3DD6E3',
 };
 
 // ─────────────────────────────────────────────
@@ -376,12 +527,15 @@ interface OBProps { onComplete:(profile:SavedProfile,serverIp:string,serverPort:
 // ACCOUNTS_V1: create an account, sign in, or reset a forgotten password.
 // A new account has no cameras yet; AddCameraCard adds one by its setup code.
 function CloudSignIn({onSignedIn,startMode='signup'}:{onSignedIn:(cfg:CloudCfg)=>void;startMode?:'signup'|'signin'}){
+  // LAST_USED_V1: a phone that signed in before opens on Sign in with that email filled in.
+  const signedIn=(c:CloudCfg)=>{AsyncStorage.setItem('@vigil_last_email',c.email).catch(()=>{});onSignedIn(c);};
   const [mode,setMode]=useState<'signup'|'signin'|'forgot'|'reset'|'verify'>(startMode);
   const [pending,setPending]=useState<any>(null);   // VERIFY_EMAIL_V1: signed in, email not confirmed yet
   const [gateway,setGateway]=useState(DEFAULT_CLOUD);
   const [adv,setAdv]=useState(false);
   const [name,setName]=useState('');
   const [email,setEmail]=useState('');
+  useEffect(()=>{AsyncStorage.getItem('@vigil_last_email').then(v=>{if(v){setEmail(e=>e||v);setMode(m=>m==='signup'?'signin':m);}}).catch(()=>{});},[]);   // LAST_USED_V1
   const [phone,setPhone]=useState('');
   const [password,setPassword]=useState('');
   const [code,setCode]=useState('');
@@ -401,7 +555,7 @@ function CloudSignIn({onSignedIn,startMode='signup'}:{onSignedIn:(cfg:CloudCfg)=
       return;
     }
     const sites:CloudSite[]=d?.sites||[];
-    onSignedIn({gateway:gw(),token:d.token,email:email.trim().toLowerCase(),sites,siteId:sites[0]?.id||''});
+    signedIn({gateway:gw(),token:d.token,email:email.trim().toLowerCase(),sites,siteId:sites[0]?.id||''});
     setPassword('');
   };
   const go=async()=>{
@@ -481,7 +635,7 @@ function CloudSignIn({onSignedIn,startMode='signup'}:{onSignedIn:(cfg:CloudCfg)=
         <TouchableOpacity disabled={busy} onPress={()=>{setErr(null);axios.post(`${gw()}/auth/verify/resend`,{},{timeout:15000,headers:{'X-VIGIL-Key':pending?.token}})
             .then(()=>setNote(`A new code is on its way to ${email.trim()}.`)).catch((e:any)=>fail(e,'Could not send a new code.'));}}
           style={{alignItems:'center',paddingTop:16}}><Text style={{color:C.blue,fontSize:16}}>Send a new code</Text></TouchableOpacity>
-        <TouchableOpacity onPress={()=>{if(pending){const d={...pending,user:{...pending.user,email_verified:true}};setPending(null);onSignedIn({gateway:gw(),token:d.token,email:email.trim().toLowerCase(),sites:d.sites||[],siteId:d.sites?.[0]?.id||''});}}}
+        <TouchableOpacity onPress={()=>{if(pending){const d={...pending,user:{...pending.user,email_verified:true}};setPending(null);signedIn({gateway:gw(),token:d.token,email:email.trim().toLowerCase(),sites:d.sites||[],siteId:d.sites?.[0]?.id||''});}}}
           style={{alignItems:'center',paddingTop:12}}><Text style={{color:C.sub,fontSize:15}}>Do this later (no alert emails until then)</Text></TouchableOpacity>
       </>}
       {(mode==='forgot'||mode==='reset')&&<TouchableOpacity onPress={()=>{setMode('signin');setErr(null);setNote(null);}} style={{alignItems:'center',paddingTop:16}}>
@@ -609,16 +763,16 @@ function CopyPeopleSheet({cfg,onClose,onDone}:{cfg:CloudCfg;onClose:()=>void;onD
     finally{setBusy(false);}
   };
   const Row=({t,on,onPress,sub}:{t:string;on:boolean;onPress:()=>void;sub?:string})=>(
-    <TouchableOpacity onPress={onPress} style={{flexDirection:'row',alignItems:'center',paddingVertical:12,borderTopWidth:1,borderTopColor:C.hair}}>
+    <TouchableOpacity onPress={()=>{haptic('selection');onPress();}} accessibilityRole="checkbox" accessibilityState={{checked:on}} style={{flexDirection:'row',alignItems:'center',paddingVertical:12,borderTopWidth:1,borderTopColor:C.hair}}>
       <View style={{width:24,height:24,borderRadius:7,borderWidth:2,borderColor:on?C.green:C.muted,backgroundColor:on?C.green:'transparent',alignItems:'center',justifyContent:'center',marginRight:12}}>
-        {on&&<Text style={{color:'#000',fontWeight:'800',fontSize:13}}>{'✓'}</Text>}</View>
+        {on&&<Check color={'#000'} size={13}/>}</View>
       <View style={{flex:1}}><Text style={{color:C.text,fontSize:16}}>{t}</Text>{!!sub&&<Text style={{color:C.muted,fontSize:12,marginTop:2}}>{sub}</Text>}</View>
     </TouchableOpacity>);
   return(
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={{flex:1,backgroundColor:'rgba(0,0,0,0.55)',justifyContent:'flex-end'}}>
-        <ScrollView style={{maxHeight:'90%',flexGrow:0,backgroundColor:C.card,borderTopLeftRadius:22,borderTopRightRadius:22}} contentContainerStyle={{padding:20,paddingBottom:36}}>
-          <View style={{width:40,height:5,borderRadius:3,backgroundColor:C.fill,alignSelf:'center',marginBottom:14}}/>
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <View style={{flex:1,backgroundColor:C.card}}>
+        <SheetBar onClose={onClose}/>
+        <ScrollView style={{flex:1}} contentContainerStyle={{padding:20,paddingBottom:36}}>
           {res?<>
             <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Done</Text>
             {res.added.length>0&&<Text style={{color:C.text,fontSize:15,marginTop:12,lineHeight:22}}>Added to {target?.name}: <Text style={{fontWeight:'700'}}>{res.added.join(', ')}</Text></Text>}
@@ -699,10 +853,10 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
       finally{setBusy(false);}}}]);
   const inp={color:C.text,fontSize:17,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border,paddingHorizontal:14,paddingVertical:13,marginTop:8};
   return(
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={{flex:1,backgroundColor:'rgba(0,0,0,0.55)',justifyContent:'flex-end'}}>
-        <ScrollView style={{maxHeight:'90%',flexGrow:0,backgroundColor:C.card,borderTopLeftRadius:22,borderTopRightRadius:22}} contentContainerStyle={{padding:20,paddingBottom:36}} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          <View style={{width:40,height:5,borderRadius:3,backgroundColor:C.fill,alignSelf:'center',marginBottom:14}}/>
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={{flex:1,backgroundColor:C.card}}>
+        <SheetBar onClose={onClose}/>
+        <ScrollView style={{flex:1}} contentContainerStyle={{padding:20,paddingBottom:36}} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Camera details</Text>
           <Text style={{color:C.sub,fontSize:14,marginTop:16,fontWeight:'600'}}>Name</Text>
           <TextInput style={inp} value={name} onChangeText={setName} placeholder="e.g. Nani's bedroom" placeholderTextColor={C.muted} autoCapitalize="sentences" maxLength={40}/>
@@ -891,7 +1045,7 @@ function Turntable({children,amount=22,still=false}:{children:any;amount?:number
   const intro=useRef(new Animated.Value(0)).current;
   useEffect(()=>{
     Animated.spring(intro,{toValue:1,friction:6,tension:60,useNativeDriver:true}).start();
-    if(still)return;
+    if(still||REDUCE_MOTION)return;
     const loop=Animated.loop(Animated.sequence([
       Animated.timing(t,{toValue:1,duration:2600,useNativeDriver:true}),
       Animated.timing(t,{toValue:0,duration:2600,useNativeDriver:true})]));
@@ -910,6 +1064,7 @@ function Burst({color=C.green}:{color?:string}){
   const rings=[useRef(new Animated.Value(0)).current,useRef(new Animated.Value(0)).current,useRef(new Animated.Value(0)).current];
   const pop=useRef(new Animated.Value(0)).current;
   useEffect(()=>{
+    haptic('success');   // HAPTICS_V1: a rare, real moment (the box or camera just came online)
     Animated.spring(pop,{toValue:1,friction:4,tension:80,useNativeDriver:true}).start();
     rings.forEach((r,i)=>Animated.sequence([Animated.delay(i*180),Animated.timing(r,{toValue:1,duration:1100,useNativeDriver:true})]).start());
   },[]);
@@ -927,7 +1082,7 @@ function Burst({color=C.green}:{color?:string}){
 function ChainNode({label,detail,state}:{label:string;detail?:string;state:'wait'|'work'|'ok'|'bad'}){
   const pulse=useRef(new Animated.Value(0)).current;
   useEffect(()=>{
-    if(state!=='work'){pulse.setValue(0);return;}
+    if(state!=='work'||REDUCE_MOTION){pulse.setValue(0);return;}
     const l=Animated.loop(Animated.sequence([Animated.timing(pulse,{toValue:1,duration:700,useNativeDriver:true}),Animated.timing(pulse,{toValue:0,duration:700,useNativeDriver:true})]));
     l.start();return()=>l.stop();
   },[state]);
@@ -937,7 +1092,7 @@ function ChainNode({label,detail,state}:{label:string;detail?:string;state:'wait
       <Animated.View style={{width:30,height:30,borderRadius:16,alignItems:'center',justifyContent:'center',marginRight:14,
         backgroundColor:state==='ok'?C.green:'transparent',borderWidth:state==='ok'?0:2,borderColor:col,
         opacity:state==='work'?pulse.interpolate({inputRange:[0,1],outputRange:[0.45,1]}):1}}>
-        {state==='ok'&&<Text style={{color:'#000',fontWeight:'700',fontSize:15}}>{'✓'}</Text>}
+        {state==='ok'&&<Check color={'#000'} size={15}/>}
         {state==='bad'&&<Text style={{color:C.orange,fontWeight:'700',fontSize:15}}>!</Text>}
       </Animated.View>
       <View style={{flex:1}}>
@@ -1243,7 +1398,7 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
       <Step n={path==='existing'?2:4}><P>In Tapo: <B>Me</B>, then <B>Tapo Lab</B> (older Tapo: <B>Third-Party Services</B>), then <B>Third-Party Compatibility</B>: on.</P></Step>
       <TouchableOpacity onPress={()=>{setTapoDone(!tapoDone);save({tapoDone:!tapoDone});}} style={[s.card,{marginTop:20,flexDirection:'row',alignItems:'center',borderWidth:2,borderColor:tapoDone?C.green:'transparent'}]}>
         <View style={{width:26,height:26,borderRadius:8,borderWidth:2,borderColor:tapoDone?C.green:C.muted,backgroundColor:tapoDone?C.green:'transparent',alignItems:'center',justifyContent:'center'}}>
-          {tapoDone&&<Text style={{color:'#000',fontWeight:'700'}}>{'✓'}</Text>}</View>
+          {tapoDone&&<Check color={'#000'} size={15}/>}</View>
         <Text style={{color:C.text,fontSize:16,marginLeft:12,flex:1}}>{path==='existing'?'I set the camera account':"Tapo shows the camera's picture, and I set the camera account"}</Text>
       </TouchableOpacity>
     </>);
@@ -1288,7 +1443,7 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
             <View style={{flexDirection:'row',alignItems:'flex-end',gap:2,marginRight:12}}>
               {[0,1,2,3].map(i=><View key={i} style={{width:4,height:5+i*3,borderRadius:1,backgroundColor:n.signal>=i*25?(ssid===n.ssid&&!manual?C.green:C.sub):C.fill}}/>)}</View>
             <Text style={{color:C.text,fontSize:16,flex:1,fontWeight:ssid===n.ssid&&!manual?'700':'400'}}>{n.ssid}</Text>
-            {ssid===n.ssid&&!manual&&<Text style={{color:C.green,fontWeight:'700',fontSize:16}}>{'✓'}</Text>}
+            {ssid===n.ssid&&!manual&&<Check color={C.green} size={16}/>}
           </TouchableOpacity>))}
         <TouchableOpacity onPress={()=>{setManual(true);setSsid('');}} style={{paddingVertical:13}}>
           <Text style={{color:C.blue,fontSize:15}}>{nets.length?'Other network':'Type the Wi-Fi name'}</Text></TouchableOpacity>
@@ -1560,7 +1715,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
     {!!sub&&<Text style={{color:C.sub,fontSize:16,marginTop:8,lineHeight:23}}>{sub}</Text>}</>);
   const Tick=({on}:{on:boolean})=>(
     <View style={{width:26,height:26,borderRadius:8,borderWidth:2,borderColor:on?C.green:C.muted,backgroundColor:on?C.green:'transparent',alignItems:'center',justifyContent:'center'}}>
-      {on&&<Text style={{color:'#000',fontSize:15,fontWeight:'700'}}>{'✓'}</Text>}</View>);
+      {on&&<Check color={'#000'} size={15}/>}</View>);
   const residents=people.filter(p=>p.resident);
   const canNext=cur==='people'?(people.length>0&&residents.length>0&&!form)
     :cur==='consent'?people.every(p=>p.consent)
@@ -1939,7 +2094,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
           </View>
           <TouchableOpacity style={{flexDirection:'row',alignItems:'flex-start',gap:12,marginBottom:20}} onPress={()=>setAgreed(p=>!p)}>
             <View style={{width:22,height:22,borderRadius:6,borderWidth:2,borderColor:agreed?C.green:C.muted,backgroundColor:agreed?C.green:'transparent',alignItems:'center',justifyContent:'center',marginTop:1}}>
-              {agreed && <Text style={{color:'#000',fontSize:13,fontWeight:'700'}}>✓</Text>}
+              {agreed && <Check color={'#000'} size={13}/>}
             </View>
             <Text style={{color:C.sub,fontSize:13,lineHeight:19,flex:1}}>
               I understand VIGIL is a wellness monitoring tool and not a medical device. I have read and agree to the Terms of Service and Privacy Policy.
@@ -2061,7 +2216,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
                 <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Yes — connect Apple Watch</Text>
                 <Text style={{color:C.sub,fontSize:13,marginTop:3}}>Adds HRV, heart rate, sleep, and SpO2 data</Text>
               </View>
-              {watchEnabled && <View style={{width:20,height:20,borderRadius:10,backgroundColor:C.green,alignItems:'center',justifyContent:'center'}}><Text style={{color:'#000',fontSize:12,fontWeight:'700'}}>✓</Text></View>}
+              {watchEnabled && <View style={{width:20,height:20,borderRadius:10,backgroundColor:C.green,alignItems:'center',justifyContent:'center'}}><Check color={'#000'} size={12}/></View>}
             </View>
           </TouchableOpacity>
           <TouchableOpacity
@@ -2075,7 +2230,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
                 <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>No — camera only</Text>
                 <Text style={{color:C.sub,fontSize:13,marginTop:3}}>VIGIL monitors activity, gait, and detects falls automatically</Text>
               </View>
-              {!watchEnabled && <View style={{width:20,height:20,borderRadius:10,backgroundColor:C.green,alignItems:'center',justifyContent:'center'}}><Text style={{color:'#000',fontSize:12,fontWeight:'700'}}>✓</Text></View>}
+              {!watchEnabled && <View style={{width:20,height:20,borderRadius:10,backgroundColor:C.green,alignItems:'center',justifyContent:'center'}}><Check color={'#000'} size={12}/></View>}
             </View>
           </TouchableOpacity>
         </View>
@@ -2377,9 +2532,10 @@ function WhoIsThisSheet({serverUrl,track,current,people,onDone,onClose}:
       <Text style={{color:C.text,fontSize:16,fontWeight:'600',marginLeft:12,flex:1}}>{label}</Text>
     </TouchableOpacity>);
   return(
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView style={{flex:1,justifyContent:'flex-end',backgroundColor:'#000A'}} behavior={Platform.OS==='ios'?'padding':undefined}>
-        <View style={{backgroundColor:C.card,borderTopLeftRadius:20,borderTopRightRadius:20,padding:20,paddingBottom:36,maxHeight:'85%'}}>
+    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{flex:1,backgroundColor:C.card}} behavior={Platform.OS==='ios'?'padding':undefined}>
+        <SheetBar onClose={onClose}/>
+        <View style={{flex:1,paddingHorizontal:20,paddingBottom:36}}>
           <Text style={{color:C.text,fontSize:22,fontWeight:'700'}}>{current?.name?`Is this ${current.name}?`:'Who is this?'}</Text>
           <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>Only this person on the camera is changed. VIGIL learns from your answer.</Text>
           <ScrollView style={{marginTop:6}} keyboardShouldPersistTaps="handled">
@@ -2509,7 +2665,7 @@ function EnrollRing({serverUrl,personId,personName,track,frame,onDone,onCancel}:
                 <View key={k} style={{flexDirection:'row',alignItems:'center',paddingVertical:7}}>
                   <View style={{width:22,height:22,borderRadius:12,marginRight:12,alignItems:'center',justifyContent:'center',
                     backgroundColor:ok?C.green:'transparent',borderWidth:ok?0:2,borderColor:C.border}}>
-                    {ok&&<Text style={{color:'#000',fontSize:12,fontWeight:'700'}}>{'✓'}</Text>}
+                    {ok&&<Check color={'#000'} size={12}/>}
                   </View>
                   <Text style={{color:ok?C.text:C.sub,fontSize:15,flex:1}}>{l}</Text>
                   {!ok&&<View style={{width:70,height:5,borderRadius:3,backgroundColor:C.fill}}>
@@ -4041,7 +4197,23 @@ const KInput=React.memo(function KInput({value,onChange,onSubmit,liveRef,style,.
 });
 
 // Drawn tab-bar icons (match the website's line icons).
+// SF_SYMBOLS_V1: Apple's own icons where the app has the native view (every build from 18 on);
+// the drawn icons below stay only as a fallback.
+const NativeSym:any=(()=>{try{return UIManager.getViewManagerConfig?.('VIGILSymbol')?requireNativeComponent('VIGILSymbol'):null;}catch(_e){return null;}})();
+function Sym({name,size=17,color,weight='regular',label,style}:{name:string;size?:number;color?:string;weight?:string;label?:string;style?:any}){
+  if(!NativeSym)return null;
+  const box=Math.ceil(size*1.25);
+  return <NativeSym name={name} size={size} color={color||C.text} weight={weight} pointerEvents="none"
+    accessible={!!label} accessibilityLabel={label} accessibilityElementsHidden={!label} importantForAccessibility={label?'yes':'no-hide-descendants'}
+    style={[{width:box,height:box},style]}/>;
+}
+const GLYPH_SF:{[k:string]:string}={bell:'bell',eye:'eye',lock:'lock.fill',check:'checkmark',chevron:'chevron.right'};
+// A check mark: the SF Symbol where available, else the character.
+function Check({color,size=15}:{color:string;size?:number}){
+  return NativeSym?<Sym name="checkmark" size={size} color={color} weight="bold"/>:<Text style={{color,fontWeight:'800',fontSize:size}}>{'\u2713'}</Text>;
+}
 function Glyph({name,color=C.green,size=22}:{name:'bell'|'eye'|'lock'|'check'|'chevron';color?:string;size?:number}){
+  if(NativeSym)return <Sym name={GLYPH_SF[name]} size={name==='chevron'?size*0.85:size*0.9} color={color} weight={name==='chevron'?'semibold':'medium'}/>;
   const P:any={stroke:color,strokeWidth:1.8,fill:'none',strokeLinecap:'round',strokeLinejoin:'round'};
   return(
     <Svg width={size} height={size} viewBox="0 0 24 24">
@@ -4052,7 +4224,10 @@ function Glyph({name,color=C.green,size=22}:{name:'bell'|'eye'|'lock'|'check'|'c
       {name==='chevron'&&<Path d="M9 5l7 7-7 7" {...P}/>}
     </Svg>);
 }
-function TabIcon({name,color}:{name:string;color:string}){
+const TAB_SF:{[k:string]:[string,string]}={today:['heart.text.square','heart.text.square.fill'],trends:['chart.line.uptrend.xyaxis','chart.line.uptrend.xyaxis'],
+  alerts:['bell','bell.fill'],insights:['sparkles','sparkles'],settings:['gearshape','gearshape.fill']};
+function TabIcon({name,color,active=false}:{name:string;color:string;active?:boolean}){
+  if(NativeSym&&TAB_SF[name])return <Sym name={TAB_SF[name][active?1:0]} size={22} color={color} weight={active?'semibold':'regular'}/>;
   const p={stroke:color,strokeWidth:2,fill:'none',strokeLinecap:'round' as const,strokeLinejoin:'round' as const};
   return(
     <Svg width={24} height={24} viewBox="0 0 24 24">
@@ -4215,11 +4390,13 @@ export default function App() {
   const [initError,setInitError]       = useState<string|null>(null);
   const [jetsonOk,setJetsonOk]         = useState<boolean|null>(null);
   const [cloud,setCloud]               = useState<CloudCfg|null>(null);   // CLOUD_V1
-  useEffect(()=>{   // REPORT_PROBLEM_V1: a crash from last time is sent once VIGIL Cloud is known
-    if(!cloud)return;
-    AsyncStorage.getItem(SK_CRASH).then(v=>{ if(!v)return; const d=JSON.parse(v);
-      sendReport(cloud,'The app closed unexpectedly (sent automatically).',true,[d.msg,...(d.errors||[])])
-        .then(()=>AsyncStorage.removeItem(SK_CRASH)).catch(()=>{}); }).catch(()=>{});
+  const [crashAsk,setCrashAsk]=useState<string|null>(null);
+  const crashChecked=useRef(false);
+  useEffect(()=>{   // REPORT_PROBLEM_V1 / LEVEL3_V1: last session's crash is sent once VIGIL Cloud is known
+    REPORT_CFG=cloud;
+    if(!cloud||crashChecked.current)return;
+    crashChecked.current=true;
+    sendLastCrash(cloud).then(id=>{if(id)setCrashAsk(id);}).catch(()=>{crashChecked.current=false;});
   },[cloud?.token]);
   const [serverVersion,setServerVersion]= useState<string|null>(null);
   const [refreshing,setRefreshing]     = useState(false);
@@ -4513,10 +4690,19 @@ export default function App() {
     }catch(e:any){log('ERROR',`Dashboard: ${e?.message}`);}
   },[log]);
 
+  const lastAlertId=useRef<number|null>(null);
+  const lastAlertUrl=useRef('');
   const fetchAlerts=useCallback(async()=>{
     try{
       const r=await AX.get(`${url()}/alerts/all`);
-      if(Array.isArray(r.data))setAlerts(r.data);
+      if(Array.isArray(r.data)){
+        // HAPTICS_V1: a new fall while the app is open is felt, not only seen
+        const newest=r.data.reduce((m:number,a:any)=>Math.max(m,Number(a?.id)||0),0);
+        if(lastAlertUrl.current!==url()){lastAlertUrl.current=url();lastAlertId.current=null;}   // another camera: no buzz for its old alerts
+        if(lastAlertId.current!=null&&r.data.some((a:any)=>a.alert_type==='fall'&&!a.seen&&Number(a.id)>(lastAlertId.current||0)))haptic('warning');
+        lastAlertId.current=newest;
+        setAlerts(r.data);
+      }
     }catch(_){}
   },[]);
 
@@ -4919,6 +5105,7 @@ export default function App() {
   // ─────────────────────────────────────────────
   // SAVE PROFILE
   // ─────────────────────────────────────────────
+  const [savedFlash,setSavedFlash]=useState(false);
   const saveProfile=async()=>{
     const cm=editorCm(),kg=null as number|null;
     if(!residentName.trim()){Alert.alert('Name needed','Type the name of the person being watched.');return;}
@@ -4936,7 +5123,7 @@ export default function App() {
       const profile:SavedProfile={residentName:residentName.trim(),residentHeight:String(Math.round(cm)),emergencyPhone,emergencyEmail,watchEnabled,
         weightKg:kg!=null?String(kg):'',age:pAge.trim(),units:pUnits};
       await AsyncStorage.setItem(SK_PROFILE,JSON.stringify(profile));
-      Alert.alert('Saved','Changes saved.');
+      haptic('success');setSavedFlash(true);setTimeout(()=>setSavedFlash(false),2200);
     }catch(e:any){Alert.alert('Save failed',`Could not reach VIGIL: ${e?.message}`);}
     finally{setSavingProfile(false);}
   };
@@ -5333,7 +5520,7 @@ export default function App() {
       {whoToday&&<WhoIsThisSheet serverUrl={urlRef.current||FALLBACK_URL} track={whoToday.track} current={whoToday.current}
         people={persons} onClose={()=>setWhoToday(null)}
         onDone={(p)=>{setWhoToday(null);setTimeout(()=>fetchPersons(),3500);
-          Alert.alert(`Saved: ${p.name}`,'VIGIL will use this right away. For the best recognition, run Introduce everyone for them.');}}/>}
+          haptic('success');toast(`Saved: ${p.name}`,{detail:'For the best recognition, run Introduce everyone for them.'});}}/>}
       {/* HOME_PEOPLE_V1: pick whose day to show. The resident is the default. */}
       {namedPeople.length>1&&!demoMode&&(
         <>
@@ -5621,11 +5808,12 @@ export default function App() {
         <Text style={s.pageTitle}>Alerts</Text>
         <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:'All clear'}</Text>
         {alerts.length>0&&<TouchableOpacity accessibilityRole="button" style={{position:'absolute',right:16,top:14,padding:6}}
-          onPress={()=>Alert.alert('Clear all alerts?','They disappear from this list for everyone. VIGIL still counts them in its numbers.',[
-            {text:'Cancel',style:'cancel'},
-            {text:'Clear all',style:'destructive',onPress:async()=>{   // CLEAR_ALERTS_V1
-              try{await AX.post(`${url()}/alerts/clear`,{});setAlerts([]);fetchAlerts();}
-              catch(e:any){Alert.alert('Could not clear',e?.response?.status===404?'This camera needs the latest VIGIL update first.':'Check the internet and try again.');}}}])}>
+          onPress={async()=>{   // CLEAR_ALERTS_V1 + UNDO_CLEAR_V1: clear at once, Undo for a few seconds instead of "Are you sure?"
+            const before=alerts;setAlerts([]);crumb('alerts clear all');
+            try{const r=await AX.post(`${url()}/alerts/clear`,{});const batch=r.data?.batch;haptic('success');fetchAlerts();
+              toast(`${before.length} ${before.length===1?'alert':'alerts'} cleared`,{detail:'VIGIL still counts them in its numbers.',
+                undo:batch?async()=>{try{await AX.post(`${url()}/alerts/unclear`,{batch});}catch(_e){}fetchAlerts();}:undefined});}
+            catch(e:any){setAlerts(before);haptic('error');toast('Could not clear',{detail:e?.response?.status===404?'This camera needs the latest VIGIL update first.':'Check the internet and try again.'});}}}>
           <Text style={{color:C.blue,fontSize:15}}>Clear all</Text></TouchableOpacity>}
         {(()=>{   // OUTCOME_V1: how fall alerts turned out, from what caregivers recorded
           const since=Date.now()-30*864e5; const f=alerts.filter(a=>new Date(a.detected_at).getTime()>=since);
@@ -5639,7 +5827,7 @@ export default function App() {
       </View>
       {alerts.length===0?(
         <View style={s.empty}>
-          <View style={s.emptyGlyph}><Text style={s.emptyGlyphTxt}>✓</Text></View>
+          <View style={s.emptyGlyph}><Check color={C.green} size={24}/></View>
           <Text style={s.emptyTxt}>No alerts</Text>
           <Text style={s.emptySub}>Falls, stillness events, and health anomalies appear here</Text>
         </View>
@@ -5800,7 +5988,7 @@ export default function App() {
       </View>
 
       <TouchableOpacity style={[s.btnPrimary,{marginHorizontal:16,marginTop:20,opacity:savingProfile?0.6:1}]} onPress={saveProfile} disabled={savingProfile}>
-        {savingProfile?<ActivityIndicator color="#000" size="small"/>:<Text style={s.btnPrimaryTxt}>Save changes</Text>}
+        {savingProfile?<ActivityIndicator color="#000" size="small"/>:<Text style={s.btnPrimaryTxt}>{savedFlash?'\u2713 Saved':'Save changes'}</Text>}
       </TouchableOpacity>
       <Text style={{color:C.muted,fontSize:12,textAlign:'center',marginTop:10,marginHorizontal:16,lineHeight:17}}>
         To rename someone, mark them as a visitor or remove them, open the Camera tab and go to People.
@@ -6056,7 +6244,7 @@ export default function App() {
         {([['Contact support','mailto:hello@vigilhealth.me?subject=VIGIL%20help'],['Privacy Policy','https://vigilhealth.me/privacy.html'],
            ['Terms of Service','https://vigilhealth.me/terms.html'],['vigilhealth.me','https://vigilhealth.me']] as const).map(([t,u],i)=>(
           <TouchableOpacity key={t} onPress={()=>Linking.openURL(u)} style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
-            <Text style={{color:C.text,fontSize:15}}>{t}</Text><Text style={{color:C.muted,fontSize:15}}>{'›'}</Text>
+            <Text style={{color:C.text,fontSize:15}}>{t}</Text><Glyph name="chevron" color={C.muted} size={14}/>
           </TouchableOpacity>))}
         {!!cloud&&<View style={{borderTopWidth:1,borderTopColor:C.hair}}><ReportProblem cfg={cloud}/></View>}
       </View>
@@ -6176,12 +6364,11 @@ export default function App() {
       <Modal visible={boxAgain} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setBoxAgain(false)}>
         {boxAgain&&cloud&&<BoxSetup key={cloud.siteId} cfg={cloud} onSwitch={switchSite} onDone={()=>{setBoxAgain(false);refreshCloudSites();}} onSkip={()=>setBoxAgain(false)}/>}
       </Modal>
-      <Modal visible={switcher} transparent animationType="slide" onRequestClose={()=>setSwitcher(false)}>
-        <TouchableOpacity activeOpacity={1} onPress={()=>setSwitcher(false)} style={{flex:1,backgroundColor:'rgba(0,0,0,0.55)',justifyContent:'flex-end'}}>
-          <TouchableOpacity activeOpacity={1} style={{backgroundColor:C.card,borderTopLeftRadius:22,borderTopRightRadius:22,paddingBottom:34,paddingTop:10,maxHeight:'80%'}}>
-            <View style={{width:40,height:5,borderRadius:3,backgroundColor:C.fill,alignSelf:'center',marginBottom:12}}/>
-            <Text style={{color:C.text,fontSize:20,fontWeight:'700',paddingHorizontal:20,marginBottom:6}}>Cameras</Text>
-            <ScrollView>
+      <Modal visible={switcher} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>setSwitcher(false)}>
+        <View style={{flex:1,backgroundColor:C.card}}>
+          <View style={{flex:1,paddingBottom:34}}>
+            <SheetBar onClose={()=>setSwitcher(false)} closeLabel="Done" title="Cameras"/>
+            <ScrollView style={{flex:1}}>
               {cloud&&(()=>{
                 const groups:Record<string,CloudSite[]>={};
                 cloud.sites.forEach(x=>{const k=x.home||'';(groups[k]=groups[k]||[]).push(x);});
@@ -6189,7 +6376,7 @@ export default function App() {
                   <View key={h||'_'}>
                     {!!h&&<Text style={{color:C.muted,fontSize:12,fontWeight:'700',letterSpacing:0.8,paddingHorizontal:20,marginTop:14,marginBottom:4}}>{h.toUpperCase()}</Text>}
                     {groups[h].map(x=>{const on=x.id===cloud.siteId;return(
-                      <TouchableOpacity key={x.id} onPress={()=>{setSwitcher(false);if(!on)switchSite(x.id);}}
+                      <TouchableOpacity key={x.id} onPress={()=>{setSwitcher(false);if(!on){haptic('selection');crumb('camera switch');switchSite(x.id);}}} accessibilityState={{selected:on}}
                         style={{flexDirection:'row',alignItems:'center',paddingHorizontal:20,paddingVertical:14,backgroundColor:on?C.green+'14':'transparent'}}>
                         <View style={{width:10,height:10,borderRadius:6,marginRight:14,backgroundColor:x.online===false?C.red:x.online?C.green:C.sub}}/>
                         <View style={{flex:1}}>
@@ -6204,8 +6391,8 @@ export default function App() {
             <TouchableOpacity onPress={()=>{setSwitcher(false);setActiveTab('settings' as MainTab);setSettingsTab('server');}} style={{paddingHorizontal:20,paddingTop:16}}>
               <Text style={{color:C.blue,fontSize:16,fontWeight:'600'}}>Rename cameras, add a camera</Text>
             </TouchableOpacity>
-          </TouchableOpacity>
-        </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
       {siteEdit&&cloud&&<SiteEditSheet cfg={cloud} site={siteEdit} onClose={()=>setSiteEdit(null)}
         onSaved={sites=>{const c2={...cloud,sites};setCloud(c2);AsyncStorage.setItem(SK_CLOUD,JSON.stringify(c2)).catch(()=>{});}}/>}
@@ -6235,19 +6422,16 @@ export default function App() {
         </View>
       </Modal>
 
-      <Modal visible={replayFrames!==null} animationType="slide" transparent statusBarTranslucent onRequestClose={()=>setReplayFrames(null)}>
-        <View style={{flex:1,backgroundColor:'rgba(0,0,0,0.85)',justifyContent:'flex-end'}}>
-          <View style={{backgroundColor:C.card,borderTopLeftRadius:24,borderTopRightRadius:24,padding:24,paddingBottom:44}}>
-            <View style={s.sheetHandle}/>
+      <Modal visible={replayFrames!==null} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>setReplayFrames(null)}>
+        <View style={{flex:1,backgroundColor:C.card}}>
+          <SheetBar onClose={()=>setReplayFrames(null)}/>
+          <View style={{paddingHorizontal:24,paddingBottom:44}}>
             <Text style={{color:C.text,fontSize:20,fontWeight:'700',marginBottom:4}}>Fall replay</Text>
             <Text style={{color:C.sub,fontSize:13,lineHeight:19,marginBottom:14}}>
               {demoMode?'Sample data. ':''}The 30 seconds before the alert, as a stick figure. VIGIL never stores video.
             </Text>
             {replayFrames&&replayFrames.length>1?<FallReplayPlayer frames={replayFrames}/>:
               <Text style={{color:C.sub,fontSize:14,lineHeight:20}}>{replayMsg??''}</Text>}
-            <TouchableOpacity onPress={()=>setReplayFrames(null)} style={{marginTop:18,paddingVertical:13,borderRadius:12,alignItems:'center',borderWidth:1,borderColor:C.border}}>
-              <Text style={{color:C.sub,fontWeight:'600',fontSize:14}}>Close</Text>
-            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -6255,14 +6439,14 @@ export default function App() {
       {/* NEW_PERSON_SHEET_V2: one sheet per new person, photo first, name field
           already open. Wrapped in KeyboardAvoidingView so the keyboard pushes
           the sheet up instead of covering what is being typed. */}
-      <Modal visible={showPersonModal && !!pendingPersonAlert} animationType="slide" transparent statusBarTranslucent
+      <Modal visible={showPersonModal && !!pendingPersonAlert} animationType="slide" presentationStyle="pageSheet"
         onRequestClose={()=>{setShowPersonModal(false);setPendingPersonAlert(null);}}>
         <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':'height'}>
-          <View style={{flex:1,backgroundColor:'rgba(0,0,0,0.85)',justifyContent:'flex-end'}}>
-            <View style={{backgroundColor:C.card,borderTopLeftRadius:24,borderTopRightRadius:24,maxHeight:'92%'}}>
+          <View style={{flex:1,backgroundColor:C.card}}>
+            <SheetBar onClose={()=>{setShowPersonModal(false);setPendingPersonAlert(null);}} closeLabel="Later"/>
+            <View style={{flex:1}}>
               <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
                 contentContainerStyle={{padding:24,paddingBottom:40}} showsVerticalScrollIndicator={false}>
-                <View style={s.sheetHandle}/>
                 <Text style={{color:C.text,fontSize:22,fontWeight:'700',marginBottom:6}}>New person detected</Text>
                 <Text style={{color:C.sub,fontSize:14,lineHeight:20,marginBottom:18}}>
                   Who is this? Naming them once is enough; VIGIL will not ask about them again.
@@ -6343,6 +6527,7 @@ export default function App() {
       <Modal visible={showTeach} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setShowTeach(false)}>
         {showTeach&&<TeachWhoScreen serverUrl={urlRef.current||FALLBACK_URL} units={pUnits} onClose={()=>{setShowTeach(false);fetchPersons();}}/>}
       </Modal>
+      {!!crashAsk&&!!cloud&&<CrashAsk cfg={cloud} reportId={crashAsk} onClose={()=>setCrashAsk(null)}/>}
       <Modal visible={!!selectedPerson} animationType="slide" presentationStyle="fullScreen">
         {selectedPerson&&(
           <PersonDetailScreen demoMode={demoMode}
@@ -6377,15 +6562,16 @@ export default function App() {
         {activeTab==='settings'&&renderSettings()}
       </View>
 
+      <ToastHost/>
       {/* Tab bar */}
       <View style={s.tabBar}>
         {TABS.map(([key,label])=>{
           const active=activeTab===key; const color=active?C.green:C.muted;
           return(
-            <TouchableOpacity key={key} style={{flex:1,alignItems:'center',paddingTop:4,paddingBottom:2}} onPress={()=>setActiveTab(key)}
+            <TouchableOpacity key={key} style={{flex:1,alignItems:'center',paddingTop:4,paddingBottom:2,minHeight:48}} onPress={()=>{if(key!==activeTab)crumb(`tab ${key}`);setActiveTab(key);}}
               accessibilityRole="tab" accessibilityState={{selected:active}} accessibilityLabel={key==='alerts'&&alertCount>0?`${label}, ${alertCount} new`:label}>
               <View style={{position:'relative'}}>
-                <TabIcon name={key} color={color}/>
+                <TabIcon name={key} color={color} active={active}/>
                 {key==='alerts'&&alertCount>0&&(
                   <View style={s.badge}><Text style={s.badgeTxt}>{alertCount>9?'9+':String(alertCount)}</Text></View>
                 )}
@@ -6408,9 +6594,9 @@ const s=StyleSheet.create({
   pageTitle:    {color:C.text,fontSize:34,fontWeight:'700',letterSpacing:0.3},
   pageSub:      {color:C.sub,fontSize:15,marginTop:4},
   secHeader:    {color:C.text,fontSize:22,fontWeight:'700',letterSpacing:0.2,marginLeft:20,marginTop:32,marginBottom:12},
-  card:         {backgroundColor:C.card,borderRadius:20,padding:18,borderWidth:1,borderColor:C.border},
+  card:         {backgroundColor:C.card,borderRadius:20,borderCurve:'continuous',padding:18},   // NATIVE_LISTS_V1: no outline, iOS corners
   grid:         {flexDirection:'row',flexWrap:'wrap',paddingHorizontal:12,gap:10},
-  metCard:      {width:(SW-44)/2,backgroundColor:C.card,borderRadius:20,padding:16,borderWidth:1,borderColor:C.border},
+  metCard:      {width:(SW-44)/2,backgroundColor:C.card,borderRadius:20,borderCurve:'continuous',padding:16},
   metTop:       {flexDirection:'row',alignItems:'center',gap:6,marginBottom:10},
   metDot:       {width:7,height:7,borderRadius:4},
   metLbl:       {color:C.sub,fontSize:13,fontWeight:'600'},
@@ -6423,8 +6609,8 @@ const s=StyleSheet.create({
   emptyGlyphTxt:{color:C.green,fontSize:22,fontWeight:'700'},
   emptyTxt:     {color:C.text,fontSize:16,fontWeight:'600'},
   emptySub:     {color:C.muted,fontSize:13,textAlign:'center',marginTop:5,lineHeight:19},
-  settGrp:      {marginHorizontal:16,backgroundColor:C.card,borderRadius:20,overflow:'hidden',borderWidth:1,borderColor:C.border},
-  btnPrimary:   {backgroundColor:C.green,borderRadius:100,paddingVertical:16,paddingHorizontal:20,alignItems:'center'},
+  settGrp:      {marginHorizontal:16,backgroundColor:C.card,borderRadius:14,borderCurve:'continuous',overflow:'hidden'},
+  btnPrimary:   {backgroundColor:C.green,borderRadius:100,paddingVertical:16,paddingHorizontal:20,alignItems:'center',minHeight:50,justifyContent:'center'},
   btnPrimaryTxt:{color:'#04140A',fontSize:16,fontWeight:'700'},
   btnSecondary: {backgroundColor:'rgba(255,255,255,0.04)',borderRadius:100,paddingVertical:14,paddingHorizontal:20,alignItems:'center',borderWidth:1,borderColor:C.border},
   btnSecondaryTxt:{color:C.text,fontSize:14,fontWeight:'600'},

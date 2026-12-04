@@ -1,4 +1,5 @@
 import json
+import secrets
 """
 VIGIL Server.py v6 - Camera-First, Complete
 """
@@ -288,7 +289,8 @@ def require_api_key(f):
     def decorated(*args, **kwargs):
         key = request.headers.get('X-VIGIL-Key', '')
         expected = os.environ.get('VIGIL_API_KEY', '')
-        if expected and not hmac.compare_digest(key, expected):
+        # SECURITY_V1: with no key set, only this machine itself is answered (never the network)
+        if (not expected and request.remote_addr not in ('127.0.0.1', '::1')) or (expected and not hmac.compare_digest(key, expected)):
             print(f"[AUTH] Rejected request from {request.remote_addr} — bad key")
             return jsonify({'error': 'unauthorized'}), 401
         return f(*args, **kwargs)
@@ -808,6 +810,9 @@ def _ensure_cleared(conn):
     if "ack_bulk" not in cols:
         conn.execute("ALTER TABLE alerts ADD COLUMN ack_bulk INTEGER DEFAULT 0")
         conn.commit()
+    if "clear_batch" not in cols:   # UNDO_CLEAR_V1
+        conn.execute("ALTER TABLE alerts ADD COLUMN clear_batch TEXT")
+        conn.commit()
 
 
 @app.route("/alerts/clear", methods=["POST"])
@@ -817,13 +822,32 @@ def alerts_clear():
     _ensure_cleared(conn)
     _ensure_ack_columns(conn)
     n = conn.execute("SELECT COUNT(*) FROM alerts WHERE COALESCE(cleared,0)=0").fetchone()[0]
+    batch = secrets.token_hex(6)   # UNDO_CLEAR_V1: the app can take this clear back for a few seconds
     # unseen ones count as bulk-cleared, never as a response, so response times stay honest
     conn.execute("UPDATE alerts SET seen=1, ack_bulk=1, acknowledged_by=COALESCE(acknowledged_by,'Cleared'), "
-                 "acknowledged_at=COALESCE(acknowledged_at, datetime('now','localtime')) WHERE seen=0")
-    conn.execute("UPDATE alerts SET cleared=1 WHERE COALESCE(cleared,0)=0")
+                 "acknowledged_at=COALESCE(acknowledged_at, datetime('now','localtime')), clear_batch=? "
+                 "WHERE seen=0 AND COALESCE(cleared,0)=0", (batch,))
+    conn.execute("UPDATE alerts SET cleared=1, clear_batch=COALESCE(clear_batch, ?) WHERE COALESCE(cleared,0)=0", (batch,))
     conn.commit()
     conn.close()
-    return jsonify({"status": "ok", "cleared": n})
+    return jsonify({"status": "ok", "cleared": n, "batch": batch})
+
+
+@app.route("/alerts/unclear", methods=["POST"])
+@require_api_key
+def alerts_unclear():
+    """UNDO_CLEAR_V1: puts back exactly what one "Clear all" hid, as it was (unseen stays unseen)."""
+    batch = str((request.get_json(silent=True) or {}).get("batch") or "")[:20]
+    if not batch:
+        return jsonify({"status": "error", "reason": "batch required"}), 400
+    conn = get_db()
+    _ensure_cleared(conn)
+    conn.execute("UPDATE alerts SET seen=0, ack_bulk=0, acknowledged_by=NULL, acknowledged_at=NULL "
+                 "WHERE clear_batch=? AND ack_bulk=1 AND acknowledged_by='Cleared'", (batch,))
+    n = conn.execute("UPDATE alerts SET cleared=0, clear_batch=NULL WHERE clear_batch=?", (batch,)).rowcount
+    conn.commit()
+    conn.close()
+    return jsonify({"status": "ok", "restored": n})
 
 
 @app.route("/alerts/recent")

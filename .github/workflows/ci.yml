@@ -1,0 +1,43 @@
+# CI_V1: every push and pull request is checked the same way, so nothing reaches 'stable' (which
+# every box, the cloud and the Jetson update themselves from) without passing.
+#   1. secret check   (this repository is public)
+#   2. app type check (TypeScript)
+#   3. every test that needs no camera, Jetson or network (tests/run_all.sh)
+name: CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/check_secrets.sh
+
+  app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ios-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund --ignore-scripts --legacy-peer-deps
+      - run: npx tsc --noEmit
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "flask>=3.0" "requests>=2.31" "httpx[http2]>=0.27" "pyjwt[crypto]>=2.8" aiosmtpd numpy opencv-python-headless
+      - run: bash tests/run_all.sh
+      - if: failure()
+        run: for f in /tmp/vigil_test_*.log; do echo "== $f"; tail -40 "$f"; done

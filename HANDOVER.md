@@ -1,0 +1,49 @@
+# Handover: where VIGIL stands
+
+Update this file at the end of every working session (goal, state, decisions, next steps, what failed),
+so the next session (person or agent) can start from here instead of from memory.
+
+## Goal right now
+Pilot-ready for test homes (docs/PILOT.md). Weekend labs: fall_lab (day and night, with video),
+identity_lab, pose_compare on the home Jetson; results decide the next pipeline work.
+
+## State (build 18, December 2026)
+- App build 18 adds: crash catching for JavaScript and iOS crashes with breadcrumbs and a "what were you
+  doing?" sheet (LEVEL3_V1, CRASH_CATCH_V1); SF Symbols (SF_SYMBOLS_V1); native page sheets
+  (NATIVE_SHEETS_V1); in-place results and Undo instead of alerts (TOAST_V1, UNDO_CLEAR_V1); haptics on
+  real moments (HAPTICS_V1); text size, VoiceOver roles, Reduce Motion (ACCESSIBILITY_V1); cards without
+  outlines and continuous corners (NATIVE_LISTS_V1); sign-in remembers the last email (LAST_USED_V1).
+- Cloud: crashes, errors and 500s grouped into issues (ISSUES_V1), /triage/issues for the triage agent,
+  issues in the daily digest, `vigilctl issues` and `vigilctl triage-token`.
+- Security review fixes (SECURITY_V1): proxy path cleaned before the privacy-lock check; pipeline-only
+  routes blocked for family accounts; user tokens no longer forwarded to camera servers; live streams
+  capped per account; per-account login limit across addresses; reset codes capped per day; the box's
+  setup page answers only phones on its setup Wi-Fi, keeps saved Wi-Fi when a join fails, refuses line
+  breaks in the camera account; camera passwords no longer logged; a Jetson with no key set answers
+  only itself.
+- Repo guardrails: CLAUDE.md, DESIGN.md, docs/PILOT.md, docs/TRIAGE_AGENT.md, .claude/agents/
+  (debugger, reviewer), CI on every push (.github/workflows/ci.yml), tools/check_secrets.sh.
+
+## Decisions
+- Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
+- Native navigation (react-native-screens native stack and tabs) is a separate branch after the labs:
+  it touches most of App.tsx and adds native dependencies.
+- Nothing the triage agent drafts is merged or shipped without the owner.
+
+## Open from the security review (not done yet, need a design decision)
+- The setup code does four jobs (claim code, hotspot password, camera password, card) and never
+  changes; a removed co-owner could re-claim. Plan: owner-issued single-use invites, rotate on removal.
+- One relay key is shared by the box, RTMP publishing and the bathroom sensor. Plan: one key per device.
+- /internal/push shares the gateway's threads with live video; move it to its own process.
+
+## Next steps
+1. Owner: build 18 on the Mac, TestFlight, then the checks in the build 18 list.
+2. Owner: `vigilctl triage-token` on the cloud server; give the key to the scheduled triage task.
+3. Labs this weekend; send the tarballs and scores.
+4. After the labs: native navigation branch; cross-camera combined person metrics.
+
+## What failed before (do not repeat)
+- Copies to the Mac that did not land: always verify md5 or grep before the owner builds.
+- Placeholders taken literally by the owner: give real values and say which machine.
+- Re-joining the box's Wi-Fi in a loop caused repeated iOS prompts (fixed by JOIN_ONCE_V2).
+- A hotspot test run in the middle of app setup disconnected the phone: never mix the two.

@@ -79,7 +79,23 @@ def test_clear_all_hides_but_still_counts():
     assert len(C.get("/alerts/all", headers=H).get_json()) == 1
 
 
+def test_undo_clear_puts_back_exactly_what_was_cleared():
+    """UNDO_CLEAR_V1"""
+    C.post("/alerts/clear", headers=H, json={})
+    fall(2)
+    shown = C.get("/alerts/recent", headers=H).get_json()
+    assert len(shown) == 1                             # one unseen alert
+    r = C.post("/alerts/clear", headers=H, json={}).get_json()
+    assert r["batch"] and C.get("/alerts/all", headers=H).get_json() == []
+    fall(3)                                            # arrives after the clear: not part of the undo
+    u = C.post("/alerts/unclear", headers=H, json={"batch": r["batch"]}).get_json()
+    assert u["restored"] == 1, u
+    assert len(C.get("/alerts/all", headers=H).get_json()) == 2
+    assert len(C.get("/alerts/recent", headers=H).get_json()) == 2   # unseen again, as before the clear
+    assert C.post("/alerts/unclear", headers=H, json={}).status_code == 400
+
+
 if __name__ == "__main__":
     test_outcomes_and_accuracy(); test_missed_fall_is_a_record_not_an_alert(); test_old_alerts_fall_out_of_the_window()
-    test_clear_all_hides_but_still_counts()
+    test_clear_all_hides_but_still_counts(); test_undo_clear_puts_back_exactly_what_was_cleared()
     print("ok")

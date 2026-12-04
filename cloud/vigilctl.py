@@ -484,6 +484,34 @@ def cmd_remove_user(a):
     print("Removed %s" % row[1])
 
 
+def cmd_triage_token(_a):
+    """ISSUES_V1: a new key for the AI triage agent (read the grouped crashes and mark the ones it
+    drafted a fix for). Printed once; only its hash is kept. Running it again replaces the old one."""
+    gw_db().close()
+    import gateway
+    import hashlib
+    import secrets
+    tok = "vt_" + secrets.token_urlsafe(24)
+    c = gateway._issues_db()
+    c.execute("INSERT OR REPLACE INTO gw_settings (key, value) VALUES ('triage_token_sha256', ?)",
+              (hashlib.sha256(tok.encode()).hexdigest(),))
+    c.commit()
+    c.close()
+    print("Triage key (shown once, give it only to the triage agent):\n\n  %s\n" % tok)
+
+
+def cmd_issues(a):
+    """ISSUES_V1: open app and server problems, most people affected first."""
+    gw_db().close()
+    import gateway
+    rows = gateway.top_issues(days=a.days, limit=50, status=tuple(a.status.split(",")))
+    if not rows:
+        print("No %s issues in the last %d days." % (a.status, a.days))
+    for i in rows:
+        print("%-12s %-7s %-8s %3d people %4d times  last %s  %s" % (
+            i["fp"], i["kind"], i["status"], i["people"], i["events"], i["last_seen"][5:16], i["title"][:80]))
+
+
 def cmd_tune(a):
     """CPU cores each camera's analysis may use (default 2)."""
     st = load()
@@ -642,6 +670,9 @@ def main():
     s = sub.add_parser("apns"); s.add_argument("--key-file", required=True); s.add_argument("--key-id", required=True)
     s.add_argument("--team-id", required=True); s.add_argument("--bundle-id", default="com.rushilmohan.vigilapp")
     s.set_defaults(f=cmd_apns)
+    sub.add_parser("triage-token").set_defaults(f=cmd_triage_token)
+    s = sub.add_parser("issues"); s.add_argument("--days", type=int, default=14)
+    s.add_argument("--status", default="open,drafted"); s.set_defaults(f=cmd_issues)
     s = sub.add_parser("tune"); s.add_argument("--cpus", type=float, required=True); s.set_defaults(f=cmd_tune)
     s = sub.add_parser("plan"); s.add_argument("camera", nargs="?"); s.add_argument("plan", nargs="?", default="pilot")
     s.add_argument("--until", help="paid or pilot end date, e.g. 2027-01-31"); s.set_defaults(f=cmd_plan)

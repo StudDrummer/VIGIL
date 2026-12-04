@@ -17,7 +17,7 @@ import os
 import subprocess
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 FLAG = "/run/vigil-relay/setup-mode"
@@ -207,7 +207,15 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _from_setup_wifi(self):
+        """SECURITY_V1: this page answers only phones on the box's own setup Wi-Fi (whose password is
+        the setup code), never other devices on the home or facility network."""
+        ip = (self.client_address or ("",))[0]
+        return ip.startswith("10.42.0.") or ip in ("127.0.0.1", "::1")
+
     def do_GET(self):
+        if not self._from_setup_wifi():
+            return self._json(403, {"status": "error", "reason": "join the box's setup Wi-Fi first"})
         if self.path.startswith("/api/info"):
             cfg = load_env()
             return self._json(200, {"box": "vigil-relay", "camera_id": cfg.get("VIGIL_CAMERA_ID", ""),
@@ -220,7 +228,14 @@ class H(BaseHTTPRequestHandler):
         self._page()
 
     def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        if not self._from_setup_wifi():
+            return self._json(403, {"status": "error", "reason": "join the box's setup Wi-Fi first"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n < 0 or n > 16384:
+            return self._json(413, {"status": "error", "reason": "too large"})
         if self.path.startswith("/api/setup"):
             try:
                 body = json.loads(self.rfile.read(n).decode() or "{}")
@@ -229,7 +244,10 @@ class H(BaseHTTPRequestHandler):
             code = "".join(ch for ch in str(body.get("code", "")) if ch.isalnum()).upper()
             if _code() and code != _code():
                 return self._json(403, {"status": "error", "reason": "that setup code is not this box's"})
-            user, pw = (body.get("tapo_user") or "").strip(), body.get("tapo_pass") or ""
+            user, pw = str(body.get("tapo_user") or "").strip(), str(body.get("tapo_pass") or "")
+            # SECURITY_V1: one line each in the settings file, nothing that could add another setting
+            if any(ch in user + pw for ch in "\r\n\0") or len(user) > 64 or len(pw) > 64:
+                return self._json(400, {"status": "error", "reason": "the camera account has characters it cannot use"})
             if user and pw:
                 save_camera_account(user, pw)
             elif not has_camera_account():
@@ -257,9 +275,15 @@ def known_wifi():
     return [l.split(":")[0] for l in out.splitlines() if ":802-11-wireless" in l and not l.startswith("vigil-setup:")]
 
 
+def _wifi_uuids():
+    rc, out = sh("nmcli", "-t", "-f", "UUID,TYPE", "connection", "show")
+    return {l.split(":")[0] for l in out.splitlines() if ":802-11-wireless" in l}
+
+
 def try_join(ssid, pw):
     time.sleep(2)
     hotspot_off()
+    before = _wifi_uuids()
     if ssid:
         args = ["nmcli", "device", "wifi", "connect", ssid] + (["password", pw] if pw else [])
         rc, out = sh(*args, timeout=60)
@@ -276,8 +300,9 @@ def try_join(ssid, pw):
         print("[wifi-setup] joined %s" % (ssid or "known Wi-Fi"), flush=True)
         return
     print("[wifi-setup] could not join %s: %s" % (ssid, out.strip()[:200]), flush=True)
-    if ssid:
-        sh("nmcli", "connection", "delete", ssid)
+    if ssid:   # SECURITY_V1: remove only what this try created, never a Wi-Fi saved before
+        for u in _wifi_uuids() - before:
+            sh("nmcli", "connection", "delete", "uuid", u)
     MSG[0] = ("Could not join %s. Check the Wi-Fi password and try again." % ssid) if ssid else \
         "The box could not get online. Choose the home Wi-Fi."
     STATE.update(joining=None, last_error=MSG[0])
@@ -564,7 +589,8 @@ def tick(now=None):
 
 def main():
     time.sleep(int(os.environ.get("VIGIL_WIFI_WAIT_S", "60")))
-    srv = HTTPServer(("0.0.0.0", 80), H)
+    srv = ThreadingHTTPServer(("0.0.0.0", 80), H)
+    srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     while True:
         try:

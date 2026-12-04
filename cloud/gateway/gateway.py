@@ -230,9 +230,17 @@ def public_site(s, _names=None, _prefs=None):
             "plan": pf.get("plan") if pf.get("plan") in PLANS else "pilot", "plan_until": pf.get("plan_until") or None}
 
 
+_DUMMY_HASH = generate_password_hash("vigil-not-a-real-password")
+
+
+def _fails_since(key, seconds):
+    return db().execute("SELECT COUNT(*) FROM login_fail WHERE key=? AND at>?", (key, time.time() - seconds)).fetchone()[0]
+
+
 def _too_many_fails(key):
     cutoff = time.time() - 15 * 60
-    db().execute("DELETE FROM login_fail WHERE at < ?", (cutoff,))
+    db().execute("DELETE FROM login_fail WHERE at < ? AND (key NOT LIKE 'acct|%' AND key NOT LIKE 'forgotmail|%' OR at < ?)",
+                 (cutoff, time.time() - 86400))
     n = db().execute("SELECT COUNT(*) FROM login_fail WHERE key=?", (key,)).fetchone()[0]
     return n >= 10
 
@@ -249,11 +257,13 @@ def login():
     pw = body.get("password") or ""
     ip = request.headers.get("X-Forwarded-For", request.remote_addr) or ""
     key = "%s|%s" % (email, ip.split(",")[0])
-    if _too_many_fails(key):
+    if _too_many_fails(key) or _fails_since("acct|" + email, 3600) >= 30:   # SECURITY_V1: per account too
         return jsonify({"status": "error", "reason": "too many attempts, wait 15 minutes"}), 429
     u = db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-    if not u or u["disabled"] or not check_password_hash(u["pw_hash"], pw):
+    ok = check_password_hash(u["pw_hash"] if u else _DUMMY_HASH, pw)   # same work whether or not the account exists
+    if not u or u["disabled"] or not ok:
         db().execute("INSERT INTO login_fail VALUES (?,?)", (key, time.time()))
+        db().execute("INSERT INTO login_fail VALUES (?,?)", ("acct|" + email, time.time()))
         db().commit()
         return jsonify({"status": "error", "reason": "wrong email or password"}), 401
     tok = secrets.token_urlsafe(32)
@@ -489,7 +499,8 @@ def forgot_password():
     db().execute("INSERT INTO login_fail VALUES (?,?)", ("forgot|" + ip, time.time()))
     db().commit()
     u = db().execute("SELECT * FROM users WHERE email=? AND disabled=0", (email,)).fetchone()
-    if u:
+    if u and _fails_since("forgotmail|" + email, 86400) < 6:   # SECURITY_V1: at most 6 codes a day per account
+        db().execute("INSERT INTO login_fail VALUES (?,?)", ("forgotmail|" + email, time.time()))
         code = "%06d" % secrets.randbelow(1000000)
         db().execute("INSERT OR REPLACE INTO reset_codes VALUES (?,?,?,0)", (email, _h(code), time.time() + 1800))
         db().commit()
@@ -865,13 +876,28 @@ def proxy(site_id, path):
     if site_id not in allowed:
         return jsonify({"status": "error", "reason": "no access to this camera"}), 403
     s = sites()[site_id]
+    # SECURITY_V1: the path is cleaned once and that one path is both checked and sent, so "./" or
+    # "%2e" tricks cannot slip past the privacy lock or the view log.
+    import posixpath
+    path = posixpath.normpath("/" + path).lstrip("/")
+    if path in (".", ""):
+        path = ""
+    # The camera pipeline's own routes (heartbeat, frames, fall events, debug) are for the pipeline,
+    # never for a phone: a family account must not be able to fake a fall or an "online" camera.
+    if path.startswith(PIPELINE_ONLY) and not g.is_admin:
+        return jsonify({"status": "error", "reason": "not available from the app"}), 403
     if request.method != "GET":
         audit("%s /%s" % (request.method, path[:80]), site_id=site_id)
     target = "%s/%s" % (s["internal_url"].rstrip("/"), path)
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP and k.lower() != "x-vigil-key"}
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in HOP and k.lower() not in ("x-vigil-key", "authorization", "cookie")}
     headers["X-VIGIL-Key"] = s["api_key"]
     params = [(k, v) for k, v in request.args.items(multi=True) if k != "token"]
     streaming = path.startswith("camera/stream")
+    if streaming:   # SECURITY_V1: one account cannot hold every gateway thread open with streams
+        with _STREAM_LOCK:
+            if _STREAMS.get(g.user_id, 0) >= MAX_STREAMS_PER_USER:
+                return jsonify({"status": "error", "reason": "too many live views open on this account"}), 429
     if streaming or path.startswith("camera/snapshot"):
         # PRIVACY_LOCK_V1: a locked camera only ever sends stick figures, whatever the app asks for.
         # VIEW_LOG_V1: opening video is written down, so the owner can see who looked and when.
@@ -885,10 +911,39 @@ def proxy(site_id, path):
                              timeout=(5, None if streaming else 60))
     except requests.RequestException:
         return jsonify({"status": "error", "reason": "this camera's server is not responding"}), 502
+    if r.status_code >= 500:   # ISSUES_V1: a camera server's own errors are counted too, by route
+        try:
+            route = _re.sub(r"/[0-9a-fA-F-]{6,}|/\d+", "/N", "/" + path.split("?")[0])[:80]
+            record_issue("site", ["camera server %d on %s %s" % (r.status_code, request.method, route)],
+                         user_key=g.user_id, site=site_id, app_ver="site")
+        except Exception:
+            pass
     out_headers = [(k, v) for k, v in r.raw.headers.items() if k.lower() not in HOP]
     out_headers.append(("Cache-Control", "no-store"))
-    return Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code,
-                    headers=out_headers)
+    if not streaming:
+        return Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code,
+                        headers=out_headers)
+    uid = g.user_id
+
+    def _counted():
+        with _STREAM_LOCK:
+            _STREAMS[uid] = _STREAMS.get(uid, 0) + 1
+        try:
+            for chunk in r.iter_content(chunk_size=16384):
+                yield chunk
+        finally:
+            with _STREAM_LOCK:
+                _STREAMS[uid] = max(0, _STREAMS.get(uid, 1) - 1)
+            r.close()
+    return Response(stream_with_context(_counted()), status=r.status_code, headers=out_headers)
+
+
+PIPELINE_ONLY = ("camera/heartbeat", "camera/snapshot/post", "sync/camera", "activity/event", "persons/detect",
+                 "persons/activity", "face/event", "sensor/event", "alert/fall", "alert/stillness", "alert/bed_",
+                 "alert/health_signal", "debug/")
+MAX_STREAMS_PER_USER = int(os.environ.get("VIGIL_MAX_STREAMS_PER_USER", "4"))
+_STREAMS = {}
+_STREAM_LOCK = threading.Lock()
 
 
 _VIEW_SEEN = {}
@@ -1094,7 +1149,7 @@ def push_token():
 def internal_push(site_id):
     """A camera's own alerts (falls, night, stillness) reach its family's phones."""
     s_ = sites().get(site_id)
-    if not s_ or not hmac.compare_digest(request.headers.get("X-VIGIL-Key", ""), s_.get("api_key", "")):
+    if not s_ or not s_.get("api_key") or not hmac.compare_digest(request.headers.get("X-VIGIL-Key", ""), s_["api_key"]):
         return jsonify({"status": "error"}), 403
     body = request.get_json(silent=True) or {}
     title = str(body.get("title") or "VIGIL")[:120]
@@ -1316,7 +1371,16 @@ def fleet_digest(now=None):
     _DIGEST["day"] = day
     lines = fleet_lines()
     bad = [l for l in lines if "<--" in l]
+    try:
+        iss = top_issues(days=7, limit=5)
+    except Exception:
+        iss = []
+    issue_txt = ("\n".join("%-12s %-7s %d people, %d times, last %s: %s%s" % (
+        i["fp"], i["kind"], i["people"], i["events"], i["last_seen"][5:16], i["title"][:90],
+        "  [fix drafted: %s]" % i["note"] if i["status"] == "drafted" and i["note"] else "") for i in iss)
+        or "none open")
     body = ("%d camera(s), %d need a look.\n\n" % (len(lines), len(bad)) + "\n".join(bad + [l for l in lines if l not in bad]) +
+            "\n\nApp and server problems still open (last 7 days, most people first):\n" + issue_txt +
             "\n\nProblem reports from the app this day: %d (see %s)\n\n- VIGIL" % (_FEEDBACK_COUNT.get(day, 0), "feedback.jsonl"))
     for to in _admin_emails():
         send_email(to, "VIGIL fleet: %s%s" % ("all good" if not bad else "%d need a look" % len(bad), ", " + day), body)
@@ -1326,16 +1390,116 @@ def fleet_digest(now=None):
 _FEEDBACK_COUNT = {}
 _FEEDBACK_RATE = {}
 
+# ---------------------------------------------------------------- ISSUES_V1 (level 3 debugging)
+# Every crash, error and problem report lands here grouped by root cause (a "fingerprint" of the
+# error with numbers, ids and line positions taken out), counted by events and by people. The daily
+# digest ranks them by people affected, and the triage agent reads them through /triage/issues to
+# draft a failing test and the smallest fix for a human to review. Nothing here holds an email:
+# people are counted by a one-way hash.
+ISSUE_KINDS = ("crash", "stopped", "error", "report", "server", "site")
+
+
+def _issues_db():
+    c = sqlite3.connect(DB_PATH, timeout=10)
+    c.row_factory = sqlite3.Row
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY, at TEXT, user_hash TEXT, site TEXT, kind TEXT, fp TEXT, text TEXT,
+        app TEXT, device TEXT, errors TEXT, crumbs TEXT, box TEXT, camera_online INTEGER);
+    CREATE TABLE IF NOT EXISTS issues (
+        fp TEXT PRIMARY KEY, title TEXT, kind TEXT, first_seen TEXT, last_seen TEXT,
+        events INTEGER DEFAULT 0, users TEXT DEFAULT '[]', apps TEXT DEFAULT '[]',
+        status TEXT DEFAULT 'open', note TEXT DEFAULT '', fixed_in TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS gw_settings (key TEXT PRIMARY KEY, value TEXT);
+    """)
+    return c
+
+
+_NUM_RE = _re.compile(r"0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b|\d+(\.\d+)?")
+_QUOTE_RE = _re.compile(r"'[^']{0,80}'|\"[^\"]{0,80}\"")
+_TS_RE = _re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s*")
+
+
+def issue_fingerprint(kind, first_error, text=""):
+    """Same root cause -> same fingerprint, whatever the numbers, ids, times or bundle positions."""
+    if kind == "report" and not first_error:
+        return "report-" + secrets.token_hex(5), ("Problem report: " + (text or "").strip())[:120]
+    e = _TS_RE.sub("", first_error or kind).replace("FATAL ", "")
+    parts = [p.strip() for p in e.split(" | ")]
+    msg = parts[0]
+    frame = ""
+    for p in parts[1:]:
+        m = _re.search(r"at ([A-Za-z_$][\w$.<>]*)", p)
+        if m and m.group(1) not in ("anonymous", "apply", "call", "tryCallOne", "tryCallTwo", "doResolve"):
+            frame = m.group(1)
+            break
+    norm = _NUM_RE.sub("N", _QUOTE_RE.sub("'S'", msg))
+    norm = _re.sub(r"\s+", " ", norm).strip()[:200]
+    fp = hashlib.sha1(("%s|%s|%s" % (kind, norm, frame)).encode()).hexdigest()[:12]
+    title = (msg[:110] + (" (in %s)" % frame if frame else "")).strip()
+    return fp, title
+
+
+def record_issue(kind, errors=None, text="", user_key="", site="", app_ver="", device="", crumbs=None,
+                 box=None, camera_online=None):
+    """Returns (report_id, fp, is_new_issue, is_regression)."""
+    kind = kind if kind in ISSUE_KINDS else "report"
+    errors = [str(e)[:500] for e in (errors or [])][:20]
+    fp, title = issue_fingerprint(kind, errors[0] if errors else "", text)
+    rid = secrets.token_hex(6)
+    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+    uh = hashlib.sha256(("vigil-people|" + str(user_key)).encode()).hexdigest()[:10] if user_key else ""
+    c = _issues_db()
+    try:
+        c.execute("INSERT INTO reports VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (rid, now, uh, site, kind, fp, (text or "")[:4000], app_ver[:40], device[:80], json.dumps(errors),
+                   json.dumps([str(x)[:200] for x in (crumbs or [])][-40:]), json.dumps(box) if box else None,
+                   None if camera_online is None else int(bool(camera_online))))
+        row = c.execute("SELECT * FROM issues WHERE fp=?", (fp,)).fetchone()
+        new = row is None
+        regression = bool(row and row["status"] == "fixed")
+        if new:
+            c.execute("INSERT INTO issues (fp, title, kind, first_seen, last_seen, events, users, apps) VALUES (?,?,?,?,?,1,?,?)",
+                      (fp, title, kind, now, now, json.dumps([uh] if uh else []), json.dumps([app_ver] if app_ver else [])))
+        else:
+            users = set(json.loads(row["users"] or "[]")); apps = list(json.loads(row["apps"] or "[]"))
+            if uh:
+                users.add(uh)
+            if app_ver and app_ver not in apps:
+                apps = (apps + [app_ver])[-10:]
+            c.execute("UPDATE issues SET last_seen=?, events=events+1, users=?, apps=?, status=? WHERE fp=?",
+                      (now, json.dumps(sorted(users)[:500]), json.dumps(apps),
+                       "open" if regression else row["status"], fp))
+        c.execute("DELETE FROM reports WHERE at < datetime('now', '-90 days')")
+        c.commit()
+    finally:
+        c.close()
+    return rid, fp, new, regression
+
+
+def top_issues(days=7, limit=5, status=("open",)):
+    c = _issues_db()
+    try:
+        rows = c.execute("SELECT * FROM issues WHERE last_seen >= datetime('now', ?) AND status IN (%s)"
+                         % ",".join("?" * len(status)), ("-%d days" % days,) + tuple(status)).fetchall()
+    finally:
+        c.close()
+    out = [dict(r, people=len(json.loads(r["users"] or "[]"))) for r in rows]
+    out.sort(key=lambda r: (r["kind"] == "report", -r["people"], -r["events"]))
+    return out[:limit]
+
 
 @app.route("/feedback", methods=["POST"])
 @require_user
 def feedback():
-    """REPORT_PROBLEM_V1: "Report a problem" in the app (and app crashes, sent by themselves): saved
-    with what the app and the camera's box were doing, and emailed to the admins at once."""
+    """REPORT_PROBLEM_V1 + ISSUES_V1: "Report a problem" in the app, app crashes and app errors.
+    Saved with what the app did just before (breadcrumbs) and what the camera's box was doing, grouped
+    into issues. Admins get an email for every report a person wrote, and for a crash only the first
+    time it is seen (or when one marked fixed comes back), so the inbox is not flooded by repeats."""
     hour = int(time.time() // 3600)
     k = (g.user_id, hour)
     _FEEDBACK_RATE[k] = _FEEDBACK_RATE.get(k, 0) + 1
-    if _FEEDBACK_RATE[k] > 10:
+    if _FEEDBACK_RATE[k] > 20:
         return jsonify({"status": "error", "reason": "Too many reports this hour."}), 429
     b = request.get_json(silent=True) or {}
     site_id = str(b.get("site_id") or "")[:40]
@@ -1343,12 +1507,33 @@ def feedback():
         site_id = ""
     row = db().execute("SELECT email FROM users WHERE id=?", (g.user_id,)).fetchone()
     who = row[0] if row else str(g.user_id)
+    kind = str(b.get("kind") or ("crash" if b.get("crash") else "report"))
+    kind = kind if kind in ("crash", "stopped", "error", "report") else "report"
+    text = str(b.get("text") or "")[:4000]
+    errors = [str(e)[:500] for e in (b.get("errors") or [])][:20]
+    crumbs = [str(x)[:200] for x in (b.get("crumbs") or [])][-40:]
+    box = _RELAY.get(site_id) if site_id else None
+    cam = (_STATUS.get(site_id) or {}).get("online") if site_id else None
+    # A note added to an earlier crash ("what were you doing?") goes onto that crash's report.
+    follow = str(b.get("follow_up") or "")[:20]
+    if follow and text:
+        c = _issues_db()
+        try:
+            r0 = c.execute("SELECT fp FROM reports WHERE id=?", (follow,)).fetchone()
+            if r0:
+                c.execute("UPDATE reports SET text=? WHERE id=?", (text, follow))
+                c.commit()
+                for to in _admin_emails():
+                    send_email(to, "VIGIL crash note from %s" % who, "On crash %s (issue %s) they wrote:\n\n%s" % (follow, r0[0], text))
+                return jsonify({"status": "ok", "report_id": follow, "issue": r0[0]})
+        finally:
+            c.close()
+    rid, fp, new, regression = record_issue(kind, errors, text, g.user_id, site_id, str(b.get("app_version") or ""),
+                                            str(b.get("device") or ""), crumbs, box, cam)
     rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "user": who, "site": site_id,
-           "kind": "crash" if b.get("crash") else "report", "text": str(b.get("text") or "")[:4000],
-           "app": str(b.get("app_version") or "")[:40], "device": str(b.get("device") or "")[:80],
-           "errors": [str(e)[:500] for e in (b.get("errors") or [])][:20],
-           "box": _RELAY.get(site_id) if site_id else None,
-           "camera_online": (_STATUS.get(site_id) or {}).get("online") if site_id else None}
+           "kind": kind, "text": text, "app": str(b.get("app_version") or "")[:40],
+           "device": str(b.get("device") or "")[:80], "errors": errors, "crumbs": crumbs[-15:],
+           "box": box, "camera_online": cam, "report_id": rid, "issue": fp}
     try:
         with open(os.path.join(DATA_DIR, "feedback.jsonl"), "a") as f:
             f.write(json.dumps(rec) + "\n")
@@ -1356,11 +1541,87 @@ def feedback():
         pass
     day = time.strftime("%Y-%m-%d", time.gmtime())
     _FEEDBACK_COUNT[day] = _FEEDBACK_COUNT.get(day, 0) + 1
-    body = "\n".join("%s: %s" % (k2, json.dumps(v) if isinstance(v, (dict, list)) else v) for k2, v in rec.items())
-    for to in _admin_emails():
-        send_email(to, "VIGIL %s from %s%s" % (rec["kind"], who, (" (" + site_id + ")") if site_id else ""), body)
+    if kind == "report" or ((kind in ("crash", "stopped")) and (new or regression)):
+        tag = " NEW" if new and kind != "report" else (" CAME BACK" if regression else "")
+        body = "\n".join("%s: %s" % (k2, json.dumps(v) if isinstance(v, (dict, list)) else v) for k2, v in rec.items())
+        for to in _admin_emails():
+            send_email(to, "VIGIL %s%s from %s%s" % (kind, tag, who, (" (" + site_id + ")") if site_id else ""), body)
     audit("feedback", site_id=site_id or None)
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", "report_id": rid, "issue": fp})
+
+
+def _triage_ok():
+    """The triage agent's own read-and-mark key (vigilctl triage-token), or an admin's sign-in."""
+    t = request.headers.get("X-VIGIL-Triage", "")
+    if t:
+        c = _issues_db()
+        try:
+            r = c.execute("SELECT value FROM gw_settings WHERE key='triage_token_sha256'").fetchone()
+        finally:
+            c.close()
+        return bool(r and r[0] and hmac.compare_digest(r[0], _h(t)))
+    tok = _token_from_request()
+    if not tok:
+        return False
+    row = db().execute("SELECT u.is_admin, t.expires_at FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=?",
+                       (_h(tok),)).fetchone()
+    return bool(row and row["is_admin"] and row["expires_at"] > time.time())
+
+
+@app.route("/triage/issues")
+def triage_issues():
+    """ISSUES_V1: issues ranked by people affected, each with its latest reports (no emails)."""
+    if not _triage_ok():
+        return jsonify({"status": "error", "reason": "not allowed"}), 401
+    days = min(int(request.args.get("days", "14") or 14), 90)
+    st = tuple(x for x in (request.args.get("status") or "open").split(",") if x in ("open", "drafted", "fixed", "ignored"))
+    out = top_issues(days, int(request.args.get("limit", "20") or 20), st or ("open",))
+    c = _issues_db()
+    try:
+        for i in out:
+            i["users"] = None
+            i["apps"] = json.loads(i["apps"] or "[]")
+            i["samples"] = [dict(r, errors=json.loads(r["errors"] or "[]"), crumbs=json.loads(r["crumbs"] or "[]"),
+                                 box=json.loads(r["box"]) if r["box"] else None)
+                            for r in c.execute("SELECT * FROM reports WHERE fp=? ORDER BY at DESC LIMIT 3", (i["fp"],))]
+    finally:
+        c.close()
+    return jsonify({"status": "ok", "issues": out})
+
+
+@app.route("/triage/issues/<fp>", methods=["POST"])
+def triage_mark(fp):
+    """The agent marks an issue 'drafted' (with the branch of its fix), a person marks it 'fixed'
+    (with the build) or 'ignored'. A 'fixed' issue that happens again opens itself again."""
+    if not _triage_ok():
+        return jsonify({"status": "error", "reason": "not allowed"}), 401
+    b = request.get_json(silent=True) or {}
+    status = b.get("status")
+    if status not in ("open", "drafted", "fixed", "ignored"):
+        return jsonify({"status": "error", "reason": "status must be open, drafted, fixed or ignored"}), 400
+    c = _issues_db()
+    try:
+        n = c.execute("UPDATE issues SET status=?, note=?, fixed_in=? WHERE fp=?",
+                      (status, str(b.get("note") or "")[:500], str(b.get("fixed_in") or "")[:40], fp[:20])).rowcount
+        c.commit()
+    finally:
+        c.close()
+    return jsonify({"status": "ok" if n else "error", "updated": n}), (200 if n else 404)
+
+
+@app.errorhandler(500)
+def _server_error(e):
+    """ISSUES_V1: a gateway bug becomes an issue too, with the line it broke on."""
+    import traceback
+    orig = getattr(e, "original_exception", None) or e
+    tb = traceback.extract_tb(orig.__traceback__) if getattr(orig, "__traceback__", None) else []
+    where = " | ".join("at %s (gateway.py:%d)" % (f.name, f.lineno) for f in reversed(tb[-4:]))
+    try:
+        record_issue("server", ["%s: %s | %s" % (type(orig).__name__, str(orig)[:200], where)],
+                     site=request.path[:60], app_ver="gateway")
+    except Exception:
+        pass
+    return jsonify({"status": "error", "reason": "something went wrong on VIGIL's side; it has been noted"}), 500
 
 
 @app.route("/sites/status")
