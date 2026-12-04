@@ -124,11 +124,19 @@ check("written report emails", "report" in MAILS[-1][1])
 C.get("/s/home01/broken/123", headers={"X-VIGIL-Key": a})
 C.get("/s/home01/broken/456", headers={"X-VIGIL-Key": b})
 site_issues = [i for i in gateway.top_issues(days=7, limit=50) if i["kind"] == "site"]
-check("camera-server 500s grouped into one issue", len(site_issues) == 1 and site_issues[0]["events"] == 2, site_issues)
+check("camera-server 500s grouped into one issue, at most one record a minute",
+      len(site_issues) == 1 and site_issues[0]["events"] == 1, site_issues)
 
 
-# 8. A gateway bug becomes an issue and the caller gets a calm message
+# 8. A gateway bug becomes an issue and the caller gets a calm message, quickly, even mid-write
 r = C.get("/_boom")
+t0 = time.time()
+r2 = C.post("/auth/login", json={"email": "x@y.test", "password": 123})
+check("a 500 in the middle of a write answers at once (no lock wait)", time.time() - t0 < 3, time.time() - t0)
+# a crash note can only go onto one's own crash
+C.post("/feedback", json={"follow_up": r1["report_id"], "text": "not mine"}, headers={"X-VIGIL-Key": b})
+j = C.get("/triage/issues", headers={"X-VIGIL-Triage": "vt_secret"}).get_json()
+check("cannot write onto someone else's crash", "not mine" not in json.dumps(j))
 srv = [i for i in gateway.top_issues(days=7, limit=50) if i["kind"] == "server"]
 check("gateway 500 recorded", r.status_code == 500 and len(srv) == 1 and "KeyError" in srv[0]["title"], (r.status_code, srv))
 

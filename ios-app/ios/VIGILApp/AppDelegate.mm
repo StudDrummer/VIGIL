@@ -202,19 +202,23 @@ static void VIGILInstallCrashCatch(void) {
 @implementation VIGILCrash
 RCT_EXPORT_MODULE();
 + (BOOL)requiresMainQueueSetup { return NO; }
-// The crash noted last time (once), or nil.
-RCT_EXPORT_METHOD(take:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+// The crash noted last time, or nil. It stays until clear() is called after it was sent, so a crash
+// noted while the phone is offline is not lost.
+RCT_EXPORT_METHOD(peek:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 {
-  NSFileManager *fm = [NSFileManager defaultManager];
   NSString *p = VIGILCrashPath(), *ps = [p stringByAppendingString:@".sig"];
   NSString *a = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
   NSString *b = [NSString stringWithContentsOfFile:ps encoding:NSUTF8StringEncoding error:nil];
-  [fm removeItemAtPath:p error:nil];
-  if (b.length) {   // empty the signal file but keep it open for the next crash
-    if (gCrashFd >= 0) { ftruncate(gCrashFd, 0); lseek(gCrashFd, 0, SEEK_SET); }
-  }
   NSString *out = a.length ? a : (b.length ? b : nil);
   resolve(out ?: [NSNull null]);
+}
+
+RCT_EXPORT_METHOD(clear)
+{
+  NSString *p = VIGILCrashPath(), *ps = [p stringByAppendingString:@".sig"];
+  [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
+  if (gCrashFd >= 0) { ftruncate(gCrashFd, 0); lseek(gCrashFd, 0, SEEK_SET); }   // keep it open for the next crash
+  else [[NSFileManager defaultManager] removeItemAtPath:ps error:nil];
 }
 @end
 

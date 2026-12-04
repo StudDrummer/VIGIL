@@ -147,8 +147,10 @@ function crumb(what:string){
 // What the app did before it last closed, read before this session writes over it.
 const PREV_CRUMBS:Promise<string[]>=AsyncStorage.getItem(SK_CRUMBS).then(v=>v?JSON.parse(v):[]).catch(()=>[]);
 // "Was VIGIL still open when it last ended?" (set while open, cleared when it goes to the background)
+// Only an app open on screen counts: HealthKit and background refresh also start the app unseen.
 const ALIVE_PREV:Promise<string|null>=AsyncStorage.getItem(SK_ALIVE).catch(()=>null)
-  .then(v=>{AsyncStorage.setItem(SK_ALIVE,'1').catch(()=>{});return v;});
+  .then(v=>{if(AppState.currentState==='active')AsyncStorage.setItem(SK_ALIVE,'1').catch(()=>{});return v;});
+let ALIVE_REPORTED=false;
 AppState.addEventListener('change',n=>{
   if(n==='background')AsyncStorage.setItem(SK_ALIVE,'0').catch(()=>{});
   else if(n==='active')AsyncStorage.setItem(SK_ALIVE,'1').catch(()=>{});
@@ -204,19 +206,22 @@ async function sendReport(cfg:CloudCfg,text:string,o:ReportOpts={}){
 async function sendLastCrash(cfg:CloudCfg):Promise<string|null>{
   const [js,alive,prevCrumbs]=await Promise.all([AsyncStorage.getItem(SK_CRASH).catch(()=>null),ALIVE_PREV,PREV_CRUMBS]);
   let nat:string|null=null;
-  try{nat=await NativeModules.VIGILCrash?.take?.();}catch(_e){}
-  if(js){
+  try{nat=await NativeModules.VIGILCrash?.peek?.();}catch(_e){}
+  const clearNative=()=>{try{NativeModules.VIGILCrash?.clear?.();}catch(_e){}};
+  if(js){   // a JavaScript crash (its iOS side, if noted too, is the same crash)
     const d=JSON.parse(js);
-    const r=await sendReport(cfg,'',{kind:'crash',errors:[d.msg,...(d.errors||[]).filter((x:string)=>x!==d.msg)],crumbs:d.crumbs||prevCrumbs});
-    AsyncStorage.removeItem(SK_CRASH).catch(()=>{});
+    const r=await sendReport(cfg,'',{kind:'crash',errors:[d.msg,...(d.errors||[]).filter((x:string)=>x!==d.msg),...(nat?[nat]:[])],crumbs:d.crumbs||prevCrumbs});
+    AsyncStorage.removeItem(SK_CRASH).catch(()=>{});clearNative();ALIVE_REPORTED=true;
     return r?.data?.report_id||null;
   }
   if(nat){
     const r=await sendReport(cfg,'',{kind:'crash',errors:[nat],crumbs:prevCrumbs});
+    clearNative();ALIVE_REPORTED=true;
     return r?.data?.report_id||null;
   }
-  if(alive==='1'){   // ended while open with no crash caught: iOS stopped it (memory, a freeze) or a crash too early to note
+  if(alive==='1'&&!ALIVE_REPORTED){   // ended while open with no crash caught: iOS stopped it (memory, a freeze) or a crash too early to note
     await sendReport(cfg,'',{kind:'stopped',errors:['App ended while open without a caught crash (iOS stopped it: memory, a freeze, or an early iOS crash)'],crumbs:prevCrumbs});
+    ALIVE_REPORTED=true;
   }
   return null;
 }
@@ -4700,7 +4705,7 @@ export default function App() {
         const newest=r.data.reduce((m:number,a:any)=>Math.max(m,Number(a?.id)||0),0);
         if(lastAlertUrl.current!==url()){lastAlertUrl.current=url();lastAlertId.current=null;}   // another camera: no buzz for its old alerts
         if(lastAlertId.current!=null&&r.data.some((a:any)=>a.alert_type==='fall'&&!a.seen&&Number(a.id)>(lastAlertId.current||0)))haptic('warning');
-        lastAlertId.current=newest;
+        lastAlertId.current=Math.max(lastAlertId.current??0,newest);
         setAlerts(r.data);
       }
     }catch(_){}
@@ -5809,6 +5814,12 @@ export default function App() {
         <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:'All clear'}</Text>
         {alerts.length>0&&<TouchableOpacity accessibilityRole="button" style={{position:'absolute',right:16,top:14,padding:6}}
           onPress={async()=>{   // CLEAR_ALERTS_V1 + UNDO_CLEAR_V1: clear at once, Undo for a few seconds instead of "Are you sure?"
+            const openFalls=alerts.filter(a=>a.alert_type==='fall'&&!a.seen).length;
+            if(openFalls&&!(await new Promise<boolean>(res=>Alert.alert(
+              openFalls===1?'A fall has not been answered':`${openFalls} falls have not been answered`,
+              'Clearing marks them as handled and stops the reminders to family. Check on the person first.',
+              [{text:'Cancel',style:'cancel',onPress:()=>res(false)},{text:'Clear all',style:'destructive',onPress:()=>res(true)}],
+              {cancelable:true,onDismiss:()=>res(false)}))))return;
             const before=alerts;setAlerts([]);crumb('alerts clear all');
             try{const r=await AX.post(`${url()}/alerts/clear`,{});const batch=r.data?.batch;haptic('success');fetchAlerts();
               toast(`${before.length} ${before.length===1?'alert':'alerts'} cleared`,{detail:'VIGIL still counts them in its numbers.',
@@ -5988,7 +5999,7 @@ export default function App() {
       </View>
 
       <TouchableOpacity style={[s.btnPrimary,{marginHorizontal:16,marginTop:20,opacity:savingProfile?0.6:1}]} onPress={saveProfile} disabled={savingProfile}>
-        {savingProfile?<ActivityIndicator color="#000" size="small"/>:<Text style={s.btnPrimaryTxt}>{savedFlash?'\u2713 Saved':'Save changes'}</Text>}
+        {savingProfile?<ActivityIndicator color="#000" size="small"/>:(savedFlash?<View style={{flexDirection:'row',alignItems:'center',gap:6}}><Check color="#04140A" size={15}/><Text style={s.btnPrimaryTxt}>Saved</Text></View>:<Text style={s.btnPrimaryTxt}>Save changes</Text>)}
       </TouchableOpacity>
       <Text style={{color:C.muted,fontSize:12,textAlign:'center',marginTop:10,marginHorizontal:16,lineHeight:17}}>
         To rename someone, mark them as a visitor or remove them, open the Camera tab and go to People.
@@ -6001,7 +6012,7 @@ export default function App() {
     <ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
       {cloud&&<AccountSection cfg={cloud}/>}
       {cloud&&<AlertsOnCard cfg={cloud}/>}
-      {cloud&&<AccessSection cfg={cloud} onDeleted={()=>{AsyncStorage.removeItem(SK_CLOUD).catch(()=>{});AsyncStorage.removeItem(SK_ONBOARDING).catch(()=>{});enterCloud(null);setOnboarding(true);}}/>}
+      {cloud&&<AccessSection cfg={cloud} onDeleted={()=>{AsyncStorage.removeItem(SK_CLOUD).catch(()=>{});AsyncStorage.removeItem('@vigil_last_email').catch(()=>{});AsyncStorage.removeItem(SK_ONBOARDING).catch(()=>{});enterCloud(null);setOnboarding(true);}}/>}
       {cloud?(
         <View style={[s.card,{marginHorizontal:16,marginTop:16}]}>
           <Text style={{color:C.text,fontSize:17,fontWeight:'700'}}>Cameras</Text>

@@ -254,11 +254,15 @@ def health():
 def login():
     body = request.get_json(silent=True) or {}
     email = (body.get("email") or "").strip().lower()
-    pw = body.get("password") or ""
+    pw = str(body.get("password") or "")
     ip = request.headers.get("X-Forwarded-For", request.remote_addr) or ""
     key = "%s|%s" % (email, ip.split(",")[0])
-    if _too_many_fails(key) or _fails_since("acct|" + email, 3600) >= 30:   # SECURITY_V1: per account too
+    if _too_many_fails(key):
         return jsonify({"status": "error", "reason": "too many attempts, wait 15 minutes"}), 429
+    # SECURITY_V1: an account under attack from many addresses gets one try a minute (never a lockout,
+    # so the real person still gets in after a short wait)
+    if _fails_since("acct|" + email, 3600) >= 30 and _fails_since("acct|" + email, 60) > 0:
+        return jsonify({"status": "error", "reason": "too many attempts on this account, wait a minute and try again"}), 429
     u = db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
     ok = check_password_hash(u["pw_hash"] if u else _DUMMY_HASH, pw)   # same work whether or not the account exists
     if not u or u["disabled"] or not ok:
@@ -347,7 +351,7 @@ def _user_json(u):
 def signup():
     body = request.get_json(silent=True) or {}
     email = (body.get("email") or "").strip().lower()
-    pw = body.get("password") or ""
+    pw = str(body.get("password") or "")
     name = (body.get("name") or "").strip()[:60]
     phone = (body.get("phone") or "").strip()[:30]
     ip = (request.headers.get("X-Forwarded-For", request.remote_addr) or "").split(",")[0]
@@ -499,7 +503,8 @@ def forgot_password():
     db().execute("INSERT INTO login_fail VALUES (?,?)", ("forgot|" + ip, time.time()))
     db().commit()
     u = db().execute("SELECT * FROM users WHERE email=? AND disabled=0", (email,)).fetchone()
-    if u and _fails_since("forgotmail|" + email, 86400) < 6:   # SECURITY_V1: at most 6 codes a day per account
+    # SECURITY_V1: after 3 codes in a day, at most one new code every 10 minutes per account
+    if u and (_fails_since("forgotmail|" + email, 86400) < 3 or _fails_since("forgotmail|" + email, 600) == 0):
         db().execute("INSERT INTO login_fail VALUES (?,?)", ("forgotmail|" + email, time.time()))
         code = "%06d" % secrets.randbelow(1000000)
         db().execute("INSERT OR REPLACE INTO reset_codes VALUES (?,?,?,0)", (email, _h(code), time.time() + 1800))
@@ -530,6 +535,7 @@ def reset_password():
     db().execute("DELETE FROM reset_codes WHERE email=?", (email,))
     u = db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
     db().execute("DELETE FROM tokens WHERE user_id=?", (u["id"],))
+    db().execute("DELETE FROM login_fail WHERE key IN (?,?)", ("acct|" + u["email"], "forgotmail|" + u["email"]))
     db().commit()
     audit("password_reset", user_id=u["id"])
     return jsonify({"status": "ok", "token": _new_token(u["id"], body.get("device")), "user": _user_json(u),
@@ -895,9 +901,15 @@ def proxy(site_id, path):
     params = [(k, v) for k, v in request.args.items(multi=True) if k != "token"]
     streaming = path.startswith("camera/stream")
     if streaming:   # SECURITY_V1: one account cannot hold every gateway thread open with streams
-        with _STREAM_LOCK:
+        with _STREAM_LOCK:   # counted here, at the check, and given back when the response closes
             if _STREAMS.get(g.user_id, 0) >= MAX_STREAMS_PER_USER:
                 return jsonify({"status": "error", "reason": "too many live views open on this account"}), 429
+            _STREAMS[g.user_id] = _STREAMS.get(g.user_id, 0) + 1
+    uid = g.user_id
+
+    def _release():
+        with _STREAM_LOCK:
+            _STREAMS[uid] = max(0, _STREAMS.get(uid, 1) - 1)
     if streaming or path.startswith("camera/snapshot"):
         # PRIVACY_LOCK_V1: a locked camera only ever sends stick figures, whatever the app asks for.
         # VIEW_LOG_V1: opening video is written down, so the owner can see who looked and when.
@@ -910,10 +922,16 @@ def proxy(site_id, path):
                              data=request.get_data(), stream=True,
                              timeout=(5, None if streaming else 60))
     except requests.RequestException:
+        if streaming:
+            _release()
         return jsonify({"status": "error", "reason": "this camera's server is not responding"}), 502
     if r.status_code >= 500:   # ISSUES_V1: a camera server's own errors are counted too, by route
         try:
             route = _re.sub(r"/[0-9a-fA-F-]{6,}|/\d+", "/N", "/" + path.split("?")[0])[:80]
+            k5 = (site_id, request.method, route, r.status_code)
+            if time.time() - _SITE_5XX.get(k5, 0) < 60:   # at most one record a minute per route
+                raise StopIteration
+            _SITE_5XX[k5] = time.time()
             record_issue("site", ["camera server %d on %s %s" % (r.status_code, request.method, route)],
                          user_key=g.user_id, site=site_id, app_ver="site")
         except Exception:
@@ -923,25 +941,17 @@ def proxy(site_id, path):
     if not streaming:
         return Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code,
                         headers=out_headers)
-    uid = g.user_id
-
-    def _counted():
-        with _STREAM_LOCK:
-            _STREAMS[uid] = _STREAMS.get(uid, 0) + 1
-        try:
-            for chunk in r.iter_content(chunk_size=16384):
-                yield chunk
-        finally:
-            with _STREAM_LOCK:
-                _STREAMS[uid] = max(0, _STREAMS.get(uid, 1) - 1)
-            r.close()
-    return Response(stream_with_context(_counted()), status=r.status_code, headers=out_headers)
+    resp = Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code, headers=out_headers)
+    resp.call_on_close(_release)
+    resp.call_on_close(r.close)
+    return resp
 
 
+_SITE_5XX = {}
 PIPELINE_ONLY = ("camera/heartbeat", "camera/snapshot/post", "sync/camera", "activity/event", "persons/detect",
                  "persons/activity", "face/event", "sensor/event", "alert/fall", "alert/stillness", "alert/bed_",
                  "alert/health_signal", "debug/")
-MAX_STREAMS_PER_USER = int(os.environ.get("VIGIL_MAX_STREAMS_PER_USER", "4"))
+MAX_STREAMS_PER_USER = int(os.environ.get("VIGIL_MAX_STREAMS_PER_USER", "6"))
 _STREAMS = {}
 _STREAM_LOCK = threading.Lock()
 
@@ -1372,6 +1382,10 @@ def fleet_digest(now=None):
     lines = fleet_lines()
     bad = [l for l in lines if "<--" in l]
     try:
+        c = _issues_db()
+        c.execute("DELETE FROM reports WHERE at < datetime('now', '-90 days')")   # keep 90 days of reports
+        c.commit()
+        c.close()
         iss = top_issues(days=7, limit=5)
     except Exception:
         iss = []
@@ -1399,9 +1413,15 @@ _FEEDBACK_RATE = {}
 ISSUE_KINDS = ("crash", "stopped", "error", "report", "server", "site")
 
 
+_ISSUES_READY = {"ok": False}
+
+
 def _issues_db():
     c = sqlite3.connect(DB_PATH, timeout=10)
     c.row_factory = sqlite3.Row
+    if _ISSUES_READY["ok"]:
+        return c
+    _ISSUES_READY["ok"] = True
     c.executescript("""
     CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY, at TEXT, user_hash TEXT, site TEXT, kind TEXT, fp TEXT, text TEXT,
@@ -1411,6 +1431,8 @@ def _issues_db():
         events INTEGER DEFAULT 0, users TEXT DEFAULT '[]', apps TEXT DEFAULT '[]',
         status TEXT DEFAULT 'open', note TEXT DEFAULT '', fixed_in TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS gw_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE INDEX IF NOT EXISTS reports_fp_at ON reports (fp, at);
+    CREATE INDEX IF NOT EXISTS reports_at ON reports (at);
     """)
     return c
 
@@ -1470,7 +1492,6 @@ def record_issue(kind, errors=None, text="", user_key="", site="", app_ver="", d
             c.execute("UPDATE issues SET last_seen=?, events=events+1, users=?, apps=?, status=? WHERE fp=?",
                       (now, json.dumps(sorted(users)[:500]), json.dumps(apps),
                        "open" if regression else row["status"], fp))
-        c.execute("DELETE FROM reports WHERE at < datetime('now', '-90 days')")
         c.commit()
     finally:
         c.close()
@@ -1519,13 +1540,15 @@ def feedback():
     if follow and text:
         c = _issues_db()
         try:
-            r0 = c.execute("SELECT fp FROM reports WHERE id=?", (follow,)).fetchone()
+            me = hashlib.sha256(("vigil-people|" + str(g.user_id)).encode()).hexdigest()[:10]
+            r0 = c.execute("SELECT fp FROM reports WHERE id=? AND user_hash=?", (follow, me)).fetchone()
             if r0:
                 c.execute("UPDATE reports SET text=? WHERE id=?", (text, follow))
                 c.commit()
                 for to in _admin_emails():
                     send_email(to, "VIGIL crash note from %s" % who, "On crash %s (issue %s) they wrote:\n\n%s" % (follow, r0[0], text))
                 return jsonify({"status": "ok", "report_id": follow, "issue": r0[0]})
+            return jsonify({"status": "error", "reason": "no such report"}), 404
         finally:
             c.close()
     rid, fp, new, regression = record_issue(kind, errors, text, g.user_id, site_id, str(b.get("app_version") or ""),
@@ -1613,6 +1636,13 @@ def triage_mark(fp):
 def _server_error(e):
     """ISSUES_V1: a gateway bug becomes an issue too, with the line it broke on."""
     import traceback
+    d = g.pop("db", None)   # release this request's own (possibly half-written) connection first
+    if d is not None:
+        try:
+            d.rollback()
+            d.close()
+        except Exception:
+            pass
     orig = getattr(e, "original_exception", None) or e
     tb = traceback.extract_tb(orig.__traceback__) if getattr(orig, "__traceback__", None) else []
     where = " | ".join("at %s (gateway.py:%d)" % (f.name, f.lineno) for f in reversed(tb[-4:]))
