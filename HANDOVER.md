@@ -36,8 +36,12 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 - One relay key is shared by the box, RTMP publishing and the bathroom sensor. Plan: one key per device.
 - /internal/push shares the gateway's threads with live video; move it to its own process.
 
+## Shipped
+- 9699be0 (build 18 backend, security fixes, CI) shipped to stable on 2026-12-03 evening; home Jetson
+  updated to 9699be0 the same evening.
+
 ## Next steps
-1. Owner: build 18 on the Mac, TestFlight, then the checks in the build 18 list.
+1. Owner: build 18 on the Mac (files in place, verified by md5), TestFlight, then the phone checks.
 2. Owner: `vigilctl triage-token` on the cloud server; give the key to the scheduled triage task.
 3. Labs this weekend; send the tarballs and scores.
 4. After the labs: native navigation branch; cross-camera combined person metrics.
