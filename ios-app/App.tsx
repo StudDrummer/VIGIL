@@ -100,7 +100,8 @@ const AX = axios.create({
 const SK_CLOUD      = '@vigil_cloud_v1';
 const DEFAULT_CLOUD = 'https://api.vigilhealth.me';
 type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolean|null;ntfy_topic?:string;last_seen?:number|null;
-  video_locked?:boolean;plan?:string;plan_until?:string|null};   // PRIVACY_LOCK_V1, PLAN_V1
+  video_locked?:boolean;plan?:string;plan_until?:string|null;   // PRIVACY_LOCK_V1, PLAN_V1
+  consent_at?:string|null;consent_who?:string;consent_notice?:boolean};   // CONSENT_V1
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
 type CloudCfg  = {gateway:string;token:string;email:string;sites:CloudSite[];siteId:string};
 
@@ -822,6 +823,52 @@ function CopyPeopleSheet({cfg,onClose,onDone}:{cfg:CloudCfg;onClose:()=>void;onD
 
 // SITE_NAMES_V1 / COPY_PEOPLE_V1: name a camera, put it in a home with others,
 // and copy the same people from another camera.
+// CONSENT_V1: a camera watches a person in their own room, so VIGIL keeps a simple record of who
+// agreed (the person, or the family member or guardian who speaks for them) and whether a notice is up.
+// It never blocks monitoring; it is shown to everyone on the camera so nobody has to wonder.
+function ConsentRow({cfg,site,onSaved}:{cfg:CloudCfg;site:CloudSite;onSaved:(sites:CloudSite[])=>void}){
+  const [open,setOpen]=useState(false);
+  const [who,setWho]=useState(site.consent_who||'');
+  const [notice,setNotice]=useState(!!site.consent_notice);
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState<string|null>(null);
+  const [rec,setRec]=useState<CloudSite>(site);   // what the cloud has now (updates as soon as it is saved)
+  const save=async()=>{
+    if(!who.trim()){setErr('Write who agreed, for example: Grandpa himself.');return;}
+    setBusy(true);setErr(null);
+    try{const r=await axios.post(`${cfg.gateway}/auth/site/${site.id}/settings`,{consent:{who:who.trim(),notice}},{timeout:15000,headers:{'X-VIGIL-Key':cfg.token}});
+      const now=(r.data?.sites||[]).find((x:CloudSite)=>x.id===site.id);if(now)setRec(now);
+      onSaved(r.data?.sites||cfg.sites);haptic('success');setOpen(false);toast('Agreement recorded');}
+    catch(e:any){setErr(e?.response?.data?.reason||'Could not save. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
+  const done=!!rec.consent_at;
+  return(<View style={{marginTop:16}}>
+    <TouchableOpacity onPress={()=>setOpen(o=>!o)} accessibilityLabel={done?`Agreement recorded ${rec.consent_at}. Change it`:'Record who agreed to this camera'}
+      style={{flexDirection:'row',alignItems:'center',minHeight:44}}>
+      <View style={{flex:1,paddingRight:12}}>
+        <Text style={{color:C.text,fontSize:16}}>Agreement to this camera</Text>
+        <Text style={{color:done?C.muted:C.orange,fontSize:12,marginTop:3,lineHeight:17}}>
+          {done?`${rec.consent_who}, ${rec.consent_at}${rec.consent_notice?'. Visitors are told.':''}`:'Not recorded yet. Note who agreed to being watched over.'}</Text>
+      </View>
+      <Glyph name="chevron" color={C.muted} size={14}/>
+    </TouchableOpacity>
+    {open&&(<View style={{marginTop:8,backgroundColor:C.bg,borderRadius:12,borderCurve:'continuous',padding:14}}>
+      <Text style={{color:C.sub,fontSize:13,lineHeight:19}}>Who agreed to VIGIL watching over this room? The person themselves, or the family member or guardian who decides for them.</Text>
+      <TextInput value={who} onChangeText={setWho} placeholder="e.g. Grandpa himself" placeholderTextColor={C.muted} maxLength={120}
+        style={{color:C.text,fontSize:16,backgroundColor:C.fill,borderRadius:10,paddingHorizontal:12,paddingVertical:11,marginTop:10}}/>
+      <View style={{flexDirection:'row',alignItems:'center',marginTop:12}}>
+        <Text style={{color:C.text,fontSize:15,flex:1,paddingRight:10}}>Visitors are told (a notice is up, or they are told in person)</Text>
+        <Switch value={notice} onValueChange={setNotice} trackColor={{true:C.green,false:C.fill}}/>
+      </View>
+      {!!err&&<Text style={{color:C.red,fontSize:13,marginTop:8}}>{err}</Text>}
+      <TouchableOpacity disabled={busy} onPress={save} style={[s.btnPrimary,{marginTop:14,opacity:busy?0.5:1}]}>
+        {busy?<ActivityIndicator color="#000"/>:<Text style={s.btnPrimaryTxt}>Save agreement</Text>}</TouchableOpacity>
+      <Text style={{color:C.muted,fontSize:12,marginTop:10,lineHeight:17}}>A printable notice and consent wording are at vigilhealth.me/use-guide.html</Text>
+    </View>)}
+  </View>);
+}
+
 function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;onClose:()=>void;onSaved:(sites:CloudSite[])=>void}){
   const [name,setName]=useState(site.name);
   const [home,setHome]=useState(site.home||'');
@@ -888,6 +935,7 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
             </View>
             <Switch value={locked} onValueChange={lock} trackColor={{true:C.green,false:C.fill}}/>
           </View>
+          <ConsentRow cfg={cfg} site={site} onSaved={onSaved}/>
           {!locked&&views!==null&&(
             <Text style={{color:C.muted,fontSize:12,marginTop:10,lineHeight:17}}>
               {views.length?`Video last opened by ${views.slice(0,3).map(v=>`${v.name} (${timeAgo(v.at)})`).join(', ')}.`:'No one has opened video from this camera yet.'}

@@ -349,7 +349,7 @@ If the app cannot reach the box, point the iPhone camera at the small square and
 setup Wi-Fi (shown while the light blinks twice, then pauses) without typing anything.</p>
 <p class="small">Power cuts are fine: everything starts again by itself. Help: %(help)s<br>
 VIGIL is a safety and wellness tool, not a medical device. No sound is used and no video is recorded.</p>
-<script>new QRCode(document.getElementById("qr"),{text:"vigil://setup?code=%(code_raw)s",width:300,height:300,correctLevel:QRCode.CorrectLevel.M});
+<script>new QRCode(document.getElementById("qr"),{text:"https://vigilhealth.me/setup.html#code=%(code_raw)s",width:300,height:300,correctLevel:QRCode.CorrectLevel.M});
 new QRCode(document.getElementById("wqr"),{text:"WIFI:T:WPA;S:VIGIL-%(id)s;P:%(code_raw)s;;",width:200,height:200,correctLevel:QRCode.CorrectLevel.M});</script>
 </body></html>"""
 

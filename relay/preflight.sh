@@ -112,6 +112,11 @@ N=$(echo "$SAVED" | tr ',' '\n' | grep -c .)
 [ "$N" -ge 2 ] && ok "a Wi-Fi besides this house is saved (works on arrival)" \
   || warn "only this house's Wi-Fi is saved. Ask the family for theirs and run: sudo bash $HERE/add_wifi.sh \"name\" \"password\""
 echo "  [ -- ]  pack an Ethernet cable with the box: plugging it into their router needs no setup at all"
+if [ -f /etc/NetworkManager/conf.d/vigil-cellular.conf ]; then   # CELLULAR_BACKUP_V1
+  ok "cellular backup ready for a 4G dongle ($(bash "$HERE/add_cellular.sh" --status | grep -c 'dongle as network\|modem:') found now)"
+else
+  echo "  [ -- ]  optional: a 4G dongle as backup internet where Wi-Fi is unreliable: sudo bash $HERE/add_cellular.sh"
+fi
 
 echo "== Working right now"
 ST=$(python3 -c "import json;d=json.load(open('/var/lib/vigil-relay/status.json'));print(d.get('state',''))" 2>/dev/null)

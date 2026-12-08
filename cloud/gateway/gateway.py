@@ -227,7 +227,10 @@ def public_site(s, _names=None, _prefs=None):
             "ntfy_topic": s.get("ntfy_topic", ""), "online": st.get("online"),
             "last_seen": st.get("last_seen"), "url_path": "/s/%s" % s["id"],
             "video_locked": pf.get("video_locked") == "1",
-            "plan": pf.get("plan") if pf.get("plan") in PLANS else "pilot", "plan_until": pf.get("plan_until") or None}
+            "plan": pf.get("plan") if pf.get("plan") in PLANS else "pilot", "plan_until": pf.get("plan_until") or None,
+            # CONSENT_V1: who agreed to this camera, and when (shown to everyone on the camera)
+            "consent_at": pf.get("consent_at") or None, "consent_who": pf.get("consent_who") or "",
+            "consent_notice": pf.get("consent_notice") == "1"}
 
 
 _DUMMY_HASH = generate_password_hash("vigil-not-a-real-password")
@@ -759,6 +762,19 @@ def site_settings(site_id):
     if isinstance(body.get("video_locked"), bool):                     # PRIVACY_LOCK_V1
         _set_pref(site_id, "video_locked", "1" if body["video_locked"] else "0")
         audit("video_locked" if body["video_locked"] else "video_unlocked", site_id=site_id)
+    if isinstance(body.get("consent"), dict):                           # CONSENT_V1
+        who = str(body["consent"].get("who") or "").strip()[:120]
+        if body["consent"].get("clear"):
+            for k in ("consent_at", "consent_who", "consent_notice"):
+                _set_pref(site_id, k, "")
+            audit("consent_cleared", site_id=site_id)
+        elif not who:
+            return jsonify({"status": "error", "reason": "write who agreed, for example: Grandpa himself"}), 400
+        else:
+            _set_pref(site_id, "consent_who", who)
+            _set_pref(site_id, "consent_notice", "1" if body["consent"].get("notice") else "0")
+            _set_pref(site_id, "consent_at", time.strftime("%Y-%m-%d", time.gmtime()))
+            audit("consent_recorded", site_id=site_id)
     if "name" in body or "home" in body:
         audit("rename", site_id=site_id)
     return jsonify({"status": "ok", "site": public_site(sites()[site_id]),
