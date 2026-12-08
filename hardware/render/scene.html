@@ -1,0 +1,57 @@
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js';
+const P=new URLSearchParams(location.search); const W=+P.get('w')||1600,H=+P.get('h')||1100, shot=P.get('shot')||'hero';
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true});
+r.setSize(W,H);r.setPixelRatio(1);r.shadowMap.enabled=true;r.shadowMap.type=THREE.VSMShadowMap;
+r.toneMapping=THREE.ACESFilmicToneMapping;r.toneMappingExposure=1.0;r.outputColorSpace=THREE.SRGBColorSpace;
+document.body.appendChild(r.domElement);
+const scene=new THREE.Scene();
+const pm=new THREE.PMREMGenerator(r);scene.environment=pm.fromScene(new RoomEnvironment(),0.04).texture;
+const cam=new THREE.PerspectiveCamera(shot==='top'?28:24,W/H,1,2000);
+// box: preview has lid raised 22 mm; drop it onto the base
+const g=new STLLoader().parse(await (await fetch('../vigil_box_pi3_preview.stl')).arrayBuffer());
+const pos=g.attributes.position;const BASE_H=24.6;
+for(let i=0;i<pos.count;i+=3){let mn=1e9;for(let k=0;k<3;k++)mn=Math.min(mn,pos.getZ(i+k));if(mn>BASE_H+5)for(let k=0;k<3;k++)pos.setZ(i+k,pos.getZ(i+k)-22);}
+let geo=mergeVertices(g.deleteAttribute('normal')||g,0.01);geo.computeVertexNormals();
+const shell=new THREE.MeshPhysicalMaterial({color:0x17191a,roughness:0.62,metalness:0.0,clearcoat:0.15,clearcoatRoughness:0.6,sheen:0.3,sheenColor:new THREE.Color(0x30383a)});
+const box=new THREE.Mesh(geo,shell);box.castShadow=true;box.receiveShadow=true;
+const grp=new THREE.Group();grp.add(box);
+// status light: the 1.2 mm pinhole glowing green
+const led=new THREE.Mesh(new THREE.CylinderGeometry(0.62,0.62,0.4,32),new THREE.MeshBasicMaterial({color:0x5bff77}));
+led.rotation.x=Math.PI/2;led.position.set(6.1,14.7,29.45);grp.add(led);
+const glow=new THREE.PointLight(0x32d74b,40,25,2);glow.position.set(6.1,14.7,31.5);grp.add(glow);
+const halo=new THREE.Mesh(new THREE.CircleGeometry(3.2,48),new THREE.MeshBasicMaterial({color:0x32d74b,transparent:true,opacity:0.18,depthWrite:false}));
+halo.position.set(6.1,14.7,29.66);grp.add(halo);
+// Z-up model -> Y-up world
+grp.rotation.x=-Math.PI/2;grp.position.set(-47.25,0,32.75);scene.add(grp);
+// a plain indoor camera beside it (generic shape, no brand)
+if(shot==='pair'){
+  const white=new THREE.MeshPhysicalMaterial({color:0xf2f2ef,roughness:0.35,clearcoat:0.6,clearcoatRoughness:0.25});
+  const black=new THREE.MeshPhysicalMaterial({color:0x050607,roughness:0.08,metalness:0.2,clearcoat:1});
+  const c=new THREE.Group();
+  const base=new THREE.Mesh(new THREE.CylinderGeometry(26,29,16,96),white);base.position.y=8;c.add(base);
+  const neck=new THREE.Mesh(new THREE.CylinderGeometry(15,19,22,96),white);neck.position.y=26;c.add(neck);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(33,128,96),white);head.position.y=66;c.add(head);
+  const face=new THREE.Mesh(new THREE.SphereGeometry(33.35,128,64,0,Math.PI*2,0,0.62),black);face.rotation.x=Math.PI/2;face.position.y=66;c.add(face);
+  const lens=new THREE.Mesh(new THREE.CircleGeometry(7.5,64),new THREE.MeshPhysicalMaterial({color:0x0b1220,roughness:0.02,metalness:0.6,clearcoat:1}));
+  lens.position.set(0,66,33.5);c.add(lens);
+  const ring=new THREE.Mesh(new THREE.RingGeometry(7.5,9.5,64),new THREE.MeshStandardMaterial({color:0x222428,roughness:0.3,metalness:0.8}));ring.position.set(0,66,33.45);c.add(ring);
+  c.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+  c.position.set(-95,0,-28);c.rotation.y=0.38;scene.add(c);
+}
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(4000,4000),new THREE.ShadowMaterial({opacity:shot==='pair'?0.5:0.55}));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+const key=new THREE.DirectionalLight(0xffffff,2.4);key.position.set(-120,260,180);key.castShadow=true;
+key.shadow.mapSize.set(2048,2048);key.shadow.radius=14;key.shadow.blurSamples=24;Object.assign(key.shadow.camera,{left:-200,right:200,top:200,bottom:-200,near:10,far:800});scene.add(key);
+const rim=new THREE.DirectionalLight(0xd8f5e0,3.2);rim.position.set(260,160,-220);const rim2=new THREE.DirectionalLight(0xffffff,1.4);rim2.position.set(-260,120,-160);scene.add(rim2);const top=new THREE.DirectionalLight(0xffffff,0.9);top.position.set(0,400,0);scene.add(top);scene.add(rim);
+const fill=new THREE.DirectionalLight(0xffffff,0.35);fill.position.set(200,80,200);scene.add(fill);
+if(shot==='hero'){cam.position.set(190,150,250);cam.lookAt(0,12,0);}
+else if(shot==='top'){cam.position.set(60,330,120);cam.lookAt(0,10,0);}
+else {cam.position.set(150,150,300);cam.lookAt(-42,34,0);}
+r.render(scene,cam);window.DONE=true;
+</script></body></html>
