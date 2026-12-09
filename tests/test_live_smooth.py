@@ -154,4 +154,8 @@ check("both views stream together", kinds["v"] / el >= 6 and kinds["s"] / el >= 
 sk_sz = os.path.getsize("/dev/shm/vigil_live_skeleton.jpg")
 check("stick-figure frames are tiny", sk_sz < 15000, "(%d bytes)" % sk_sz)
 print("ALL PASS" if not fails else "%d FAILED" % fails)
-sys.exit(1 if fails else 0)
+# The fake camera and the live server run on daemon threads inside OpenCV; letting the interpreter tear
+# them down can abort the process ("terminate called without an active exception") after every check has
+# passed, which failed CI at random. The result is decided above, so leave without that teardown.
+sys.stdout.flush(); sys.stderr.flush()
+os._exit(1 if fails else 0)
