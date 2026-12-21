@@ -31,6 +31,7 @@ jobs:
       - run: npx tsc --noEmit
       # the same JavaScript bundle Xcode makes: catches a dependency that type-checks but does not build
       - run: npx react-native bundle --platform ios --dev false --entry-file index.js --bundle-output /tmp/main.jsbundle
+      - run: npx jest __tests__/Homes.test.tsx
 
   tests:
     runs-on: ubuntu-latest
