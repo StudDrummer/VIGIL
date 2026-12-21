@@ -4823,8 +4823,13 @@ export default function App() {
       const c=homeCfgRef.current;
       const mates=c?homeSitesOf(c.sites,c.siteId):[];
       const scope=mates.length>=2&&c?`home:${c.gateway}:${mates.map(x=>x.id).join(',')}`:url();
-      const r=mates.length>=2&&c?await AX.get(`${c.gateway}/auth/home/${c.siteId}/alerts`,{timeout:10000}):await AX.get(`${url()}/alerts/all`);
-      const list=mates.length>=2?r.data?.alerts:r.data;
+      let list:any=null;
+      if(mates.length>=2&&c){
+        // a gateway from before HOMES_V1 has no home list (404): show this room's alerts as before
+        try{list=(await AX.get(`${c.gateway}/auth/home/${c.siteId}/alerts`,{timeout:10000})).data?.alerts;}
+        catch(e:any){if(e?.response?.status!==404)throw e;}
+      }
+      if(!Array.isArray(list))list=(await AX.get(`${url()}/alerts/all`)).data;
       if(Array.isArray(list)){
         // HAPTICS_V1: a new fall while the app is open is felt, not only seen
         const k=(a:any)=>String(a?.key||a?.id);
