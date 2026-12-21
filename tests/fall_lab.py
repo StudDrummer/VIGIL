@@ -17,7 +17,12 @@ everything recorded so far is kept and packed.
 
     python3 ~/VIGIL/tests/fall_lab.py --video
 
-also saves a short video clip of each trial in fall_probes/videos/ (MODEL_CHECK_V1), so a
+    python3 ~/VIGIL/tests/fall_lab.py --night      (FALL_LAB_V2) the same trials with the lights off
+    python3 ~/VIGIL/tests/fall_lab.py --two-people (adds a trial where one of two people falls)
+    python3 ~/VIGIL/tests/fall_lab.py --soak 120   (2 hours of ordinary life: false alerts per hour,
+                                                    Jetson temperature and slow-downs; nobody falls)
+
+--video also saves a short video clip of each trial in fall_probes/videos/ (MODEL_CHECK_V1), so a
 different pose model can be compared on exactly these trials with tools/pose_compare.py. The
 clips stay on the Jetson: they are never packed into the file you send. Delete them with
 rm -r ~/passive-health-moniter/fall_probes/videos when you are done.
@@ -60,7 +65,15 @@ TRIALS = [
     ("fall_slump_chair_to_floor", True, "Sit on a chair at the mattress edge, slide off onto the mattress quickly, end SITTING on it. Stay 25 s.", 40),
     ("fall_slow_collapse", True, "From standing, sink slowly (about 3 s) down to the mattress as if fainting, end lying. Stay 20 s.", 30),
     ("fall_behind_furniture", True, "Fall onto the mattress where a chair or table partly hides you. Stay 20 s.", 30),
+    # FALL_LAB_V2: what the 2025-26 fall studies say real homes get wrong
+    ("stumble_catch", False, "Walk, stumble and catch yourself on a chair or the wall WITHOUT going down. Keep walking.", 15),
+    ("lie_floor_stretch", False, "Lie down on the floor on purpose, like stretching, for 30 seconds, then get up.", 40),
+    ("fall_then_get_up", True, "From KNEELING, fall onto the mattress, stay still 10 s, then get up and walk away.", 30),
+    ("fall_stay_down_75s", True, "From KNEELING, fall onto the mattress and STAY DOWN 75 seconds. VIGIL should alert once, "
+     "then once more at 60 s that you are still on the floor.", 85),
 ]
+TWO_PEOPLE = ("fall_two_people", True, "Two people in the room: one walks around, the other falls from KNEELING onto "
+              "the mattress and stays still 20 s.", 30)
 
 
 def log_size():
@@ -79,6 +92,36 @@ def db_max():
         return n
     except sqlite3.Error:
         return None
+
+
+def db_fall_rows(last_id):
+    """FALL_LAB_V2: (id, detected_at, payload) of every fall alert stored since the mark."""
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % DB, uri=True, timeout=5)
+        rows = c.execute("SELECT id, detected_at, payload FROM alerts WHERE alert_type='fall' AND id > ? ORDER BY id",
+                         (last_id,)).fetchall()
+        c.close()
+        return rows
+    except sqlite3.Error:
+        return []
+
+
+def alert_timing(rows, t0):
+    """Seconds from the start of the trial to the first fall alert, extra fall alerts (duplicates),
+    and whether a "still on the floor" alert came."""
+    from datetime import datetime
+    first, falls, floor = None, 0, False
+    for _id, at, payload in rows:
+        if "floor" in str(payload).lower():
+            floor = True
+            continue
+        falls += 1
+        if first is None:
+            try:
+                first = round(datetime.fromisoformat(str(at)[:19]).timestamp() - t0, 1)
+            except ValueError:
+                pass
+    return first, max(0, falls - 1), floor
 
 
 def db_falls_since(last_id):
@@ -200,8 +243,8 @@ def countdown(s, msg):
     print("\r    %s done.   " % msg)
 
 
-def pack(results):
-    with open(os.path.join(PROBES, "lab_results.json"), "w") as f:
+def pack(results, name="lab_results.json"):
+    with open(os.path.join(PROBES, name), "w") as f:
         json.dump(results, f, indent=1)
     out = os.path.expanduser("~/vigil_fall_lab.tar.gz")
     with tarfile.open(out, "w:gz") as tz:
@@ -264,13 +307,92 @@ def preflight():
         line(bool(j.get("shape")), "the recording knows the picture size")
         line(True, "bed and couch zones in the recording: %d" % len(j.get("zones") or []))
         os.remove(target)
+    ts = tegra_sample()                                # FALL_LAB_V2: information only, never blocks the lab
+    if ts:
+        print("  [info] Jetson GPU %s C, CPU %s C%s" % (ts.get("gpu_c", "?"), ts.get("cpu_c", "?"),
+                                                    ", clocks held back (throttling)" if ts.get("throttled") else ""))
     print("\nReady for the fall lab." if ok else "\nFix the items marked FIX first.")
     return ok
+
+
+def tegra_sample():
+    """One line of tegrastats: GPU temperature and whether clocks are being held back (FALL_LAB_V2)."""
+    import re
+    try:
+        p = subprocess.Popen(["tegrastats", "--interval", "1000"], stdout=subprocess.PIPE, text=True)
+        line = p.stdout.readline()
+        p.kill()
+    except OSError:
+        return {}
+    out = {}
+    m = re.search(r"GPU@([\d.]+)C", line) or re.search(r"gpu@([\d.]+)C", line)
+    if m:
+        out["gpu_c"] = float(m.group(1))
+    m = re.search(r"CPU@([\d.]+)C", line) or re.search(r"cpu@([\d.]+)C", line)
+    if m:
+        out["cpu_c"] = float(m.group(1))
+    out["throttled"] = "throttl" in line.lower() or "oc_" in line.lower()
+    return out
+
+
+def soak(minutes):
+    """FALL_LAB_V2: ordinary life for N minutes with lab mode on. Every fall alert in that time is a false
+    alarm; reported per hour, with the Jetson's temperature and frames analysed per second."""
+    os.makedirs(PROBES, exist_ok=True)
+    import atexit
+    atexit.register(lab_flag, False)
+    start_id, t0, samples = db_max(), time.time(), []
+    if start_id is None:
+        sys.exit("Cannot read VIGIL's database at %s." % DB)
+    print("Soak test: live normally for %d minutes (nobody falls). Lab mode keeps phones quiet. Ctrl-C ends early.\n" % minutes)
+    try:
+        while time.time() - t0 < minutes * 60:
+            lab_flag(True)
+            s_ = {"t": round(time.time() - t0)}
+            s_.update(tegra_sample())
+            try:
+                d = json.load(open("/dev/shm/vigil_in_view.json"))
+                s_["analysing"] = time.time() - float(d.get("t", 0)) < 5
+            except Exception:
+                s_["analysing"] = False
+            samples.append(s_)
+            n = len(db_fall_rows(start_id))
+            sys.stdout.write("\r  %3d min  false alerts so far %d  GPU %s C  analysing %s   " % (
+                s_["t"] // 60, n, s_.get("gpu_c", "?"), "yes" if s_["analysing"] else "NO"))
+            sys.stdout.flush()
+            time.sleep(60)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        lab_flag(False)
+    hours = max((time.time() - t0) / 3600.0, 1e-6)
+    rows = db_fall_rows(start_id)
+    res = {"minutes": round(hours * 60, 1), "false_alerts": len(rows), "per_hour": round(len(rows) / hours, 2),
+           "alerts": [list(r) for r in rows], "max_gpu_c": max((x.get("gpu_c", 0) for x in samples), default=None),
+           "throttled_samples": sum(1 for x in samples if x.get("throttled")),
+           "not_analysing_samples": sum(1 for x in samples if not x.get("analysing")), "samples": samples}
+    with open(os.path.join(PROBES, "soak_results.json"), "w") as f:
+        json.dump(res, f, indent=1)
+    print("\n\nFalse alerts %d in %.0f min (%.2f per hour). Hottest GPU %s C. Throttled in %d of %d checks. "
+          "Not analysing in %d checks." % (len(rows), res["minutes"], res["per_hour"], res["max_gpu_c"],
+                                           res["throttled_samples"], len(samples), res["not_analysing_samples"]))
+    day = os.path.join(PROBES, "lab_results.json")
+    pack(json.load(open(day)) if os.path.exists(day) else [])
 
 
 def main():
     if "--check" in sys.argv:
         sys.exit(0 if preflight() else 1)
+    if "--soak" in sys.argv:
+        i = sys.argv.index("--soak")
+        soak(int(sys.argv[i + 1]) if i + 1 < len(sys.argv) and sys.argv[i + 1].isdigit() else 120)
+        return
+    global TRIALS
+    night = "--night" in sys.argv
+    if "--two-people" in sys.argv:
+        TRIALS = TRIALS + [TWO_PEOPLE]
+    if night:                                          # every label gets _night so the scores stay apart
+        TRIALS = [(l + "_night", f, "LIGHTS OFF (the camera's night vision on). " + h, s_) for l, f, h, s_ in TRIALS]
     os.makedirs(PROBES, exist_ok=True)
     if db_max() is None:
         print("Cannot read VIGIL's database at %s. Set VIGIL_JETSON_DIR." % DB)
@@ -288,7 +410,7 @@ def main():
             os.makedirs(os.path.join(PROBES, "videos"), exist_ok=True)
             print("Saving a video clip of each trial in fall_probes/videos/ (kept on the Jetson).\n")
     # LAB_RESUME_V1: results are saved after every trial; a dropped connection loses nothing
-    saved = os.path.join(PROBES, "lab_results.json")
+    saved = os.path.join(PROBES, "lab_results_night.json" if night else "lab_results.json")
     results, start = [], 1
     try:
         prev = json.load(open(saved))
@@ -321,8 +443,15 @@ def main():
             time.sleep(2.5)                        # the camera saves the recording within 1 s
             hits = falls_since(path, off, t0, last_id)
             ok = bool(hits) == is_fall
-            results.append({"label": label, "is_fall": is_fall, "alerted": bool(hits), "log": hits, "probe": name})
-            print("    %s  VIGIL %s" % ("RIGHT" if ok else "WRONG", "raised a fall alert" if hits else "stayed quiet"))
+            first, dups, floor = alert_timing(db_fall_rows(last_id), t0) if last_id is not None else (None, 0, False)
+            if label.startswith("fall_stay_down") and not floor:
+                ok = False                             # the "still on the floor" alert is the point of this trial
+            results.append({"label": label, "is_fall": is_fall, "alerted": bool(hits), "log": hits, "probe": name,
+                            "first_alert_s": first, "duplicates": dups, "floor_alert": floor, "right": ok})
+            print("    %s  VIGIL %s%s%s%s" % ("RIGHT" if ok else "WRONG", "raised a fall alert" if hits else "stayed quiet",
+                                          " after %.0f s" % first if first is not None else "",
+                                          ", %d duplicate(s)" % dups if dups else "",
+                                          ", then 'still on the floor'" if floor else ""))
             json.dump(results, open(saved, "w"), indent=1)
             if i < len(TRIALS):
                 countdown(GAP_S, "stand up and rest")
@@ -333,7 +462,11 @@ def main():
     f_ = [r for r in results if r["is_fall"]]; a_ = [r for r in results if not r["is_fall"]]
     print("\nFalls caught %d/%d   ordinary activity left alone %d/%d" % (
         sum(r["alerted"] for r in f_), len(f_), sum(not r["alerted"] for r in a_), len(a_)))
-    pack(results)
+    ft = [r["first_alert_s"] for r in f_ if r.get("first_alert_s") is not None]
+    if ft:
+        print("Time to first alert: median %.0f s, slowest %.0f s.  Duplicate alerts: %d" % (
+            sorted(ft)[len(ft) // 2], max(ft), sum(r.get("duplicates", 0) for r in results)))
+    pack(results, os.path.basename(saved))
 
 
 if __name__ == "__main__":

@@ -33,6 +33,12 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
   home-wide and each alert is answered on its own camera, the Homes and rooms sheet renames homes, and a
   home picker appears only with two or more homes. tests/test_homes.py.
 
+- Labs upgraded (on main): fall_lab FALL_LAB_V2 (4 new trials, --night, --two-people, --soak, time to first
+  alert, duplicates, long-lie check), pose_compare POSE_COMPARE_V2 (many models, engines, p50/p95 ms, leg
+  confidence, ID switches, --tracker, --imgsz), tools/export_engines.sh (TensorRT FP16 in ~/vigil-models,
+  service untouched), jetson-backend/vigil_botsort.yaml (candidate only). Plan: docs/LABS.md. Research and
+  sources: docs/MODEL_RESEARCH.md.
+
 ## Decisions
 - Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
 - Native navigation (react-native-screens native stack and tabs) is a separate branch after the labs:

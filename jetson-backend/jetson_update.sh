@@ -27,7 +27,7 @@ else
   git -C "$REPO" pull -q --ff-only || echo "(could not reach GitHub; using the copy here)"
   stamp=$(date +%Y%m%d-%H%M%S); mkdir -p "$BK/$stamp"
   n=0
-  for f in "$REPO"/jetson-backend/*.py "$REPO"/jetson-backend/vigil_bytetrack.yaml; do
+  for f in "$REPO"/jetson-backend/*.py "$REPO"/jetson-backend/vigil_*.yaml; do
     b=$(basename "$f")
     if ! cmp -s "$f" "$DEST/$b"; then
       [ -f "$DEST/$b" ] && cp -a "$DEST/$b" "$BK/$stamp/"

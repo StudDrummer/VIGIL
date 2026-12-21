@@ -1,0 +1,37 @@
+# Weekend labs: what to run, in what order, and what each result decides
+
+Everything runs **on the Jetson** (SSH in, then `tmux new -s lab` so a dropped connection loses nothing;
+reattach with `tmux attach -t lab`). First update the Jetson so it has these tools:
+`bash ~/VIGIL/jetson-backend/jetson_update.sh`. Use a thick mattress or crash pad for every fall.
+
+Why each step exists, with sources: docs/MODEL_RESEARCH.md.
+
+| # | Command (Jetson) | Time | Decides |
+|---|---|---|---|
+| 1 | `python3 ~/VIGIL/tests/fall_lab.py --check` | 1 min | Nothing runs until every line says OK. Also prints the Jetson's temperature |
+| 2 | `python3 ~/VIGIL/tests/fall_lab.py --video` | about 40 min | Today's fall accuracy in daylight: falls caught, false alarms, time to first alert, duplicate alerts, the "still on the floor" alert at 60 s (trial fall_stay_down_75s), fall-then-get-up |
+| 3 | `python3 ~/VIGIL/tests/fall_lab.py --video --night` | about 40 min | The same with the lights off (IR night vision). Night is where pose models are weakest |
+| 4 | `python3 ~/VIGIL/tests/fall_lab.py --video --two-people` (optional, needs a second person) | about 45 min | Whether a fall is caught when someone else is moving in the room |
+| 5 | `python3 ~/VIGIL/tests/identity_lab.py` | about 20 min | Whether names stay right on each camera |
+| 6 | `bash ~/VIGIL/tools/export_engines.sh --with-yolo26` | 20-40 min, unattended | Builds TensorRT FP16 engines of today's model and of YOLO26 n and s, in a separate Python (~/vigil-models). The camera service is not changed. Also prints the JetPack version and power mode |
+| 7 | `~/vigil-models/bin/python3 ~/VIGIL/tools/pose_compare.py` | 10-30 min, unattended | Today's model vs its engine vs YOLO26n vs YOLO26s on your own clips from steps 2-4: falls caught, false alarms, p50/p95 ms per frame, leg-point confidence, ID switches, night falls. It names the best candidate only if it misses no fall, adds no false alarm and keeps 12 fps |
+| 8 | `~/vigil-models/bin/python3 ~/VIGIL/tools/pose_compare.py --tracker ~/VIGIL/jetson-backend/vigil_botsort.yaml` | 10-30 min, unattended | Whether BoT-SORT keeps one track per person better than today's ByteTrack |
+| 9 | `python3 ~/VIGIL/tests/fall_lab.py --soak 120` (overnight is better: `--soak 480`) | 2-8 h, live normally | False alerts per hour of ordinary life, hottest GPU temperature, throttling, any time the camera stopped analysing |
+
+Send back: `~/vigil_fall_lab.tar.gz`, `~/vigil_identity_lab.tar.gz`, and the printed tables from steps 6-8
+(copy from the terminal). Video clips stay on the Jetson; delete them afterwards with
+`rm -r ~/passive-health-moniter/fall_probes/videos`.
+
+Nothing in these steps changes what the camera service runs. A model or tracker switch happens only
+after the numbers are read, by setting `Environment=VIGIL_POSE_MODEL=...` in the camera service.
+
+## After the labs (in order of expected gain, each measured before it ships)
+1. Switch to the best engine from step 7 (likely YOLO26s-pose FP16, or YOLO26n-pose if the p95 is tight).
+2. Explicit post-fall states: fallen, recovered ("fell and got up", a calmer notice) or long lie; one alert
+   per floor episode. The long-lie alert is never held back.
+3. A small learned fall model (about 50k parameters on 3 s of keypoints) as a second opinion, shadow-only
+   first, trained on the recordings from steps 2-4 plus permissively licensed datasets.
+4. Re-ID backbone trained for people (OSNet-AIN or CLIP-ReID) instead of DINOv2, compared offline first.
+5. Share each person's face embeddings across the cameras of one home (Homes already shares the people).
+6. Floor calibration for walking speed in real metres (tape a 1 m square once per camera).
+7. Jetson: 25 W power mode for 24/7 use, temperature logging, a watchdog on the analysis loop.

@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""MODEL_CHECK_V1: compare two pose models on the fall lab's own video clips, on the Jetson.
+"""MODEL_CHECK_V1 / POSE_COMPARE_V2: compare pose models on the fall lab's own video clips, on the Jetson.
 
     python3 ~/VIGIL/tests/fall_lab.py --video            # once: records a clip of every trial
-    python3 ~/VIGIL/tools/pose_compare.py                # yolov8n-pose (today) vs yolo11n-pose
-    python3 ~/VIGIL/tools/pose_compare.py A.pt B.pt      # any two models
+    bash ~/VIGIL/tools/export_engines.sh                 # once: TensorRT engines (3-5x faster, same accuracy)
+    python3 ~/VIGIL/tools/pose_compare.py                # today's model vs its engine vs YOLO26 n and s
+    python3 ~/VIGIL/tools/pose_compare.py A.pt B.engine  # any models, the first is the baseline
+    python3 ~/VIGIL/tools/pose_compare.py --tracker ~/VIGIL/jetson-backend/vigil_botsort.yaml
+    python3 ~/VIGIL/tools/pose_compare.py --imgsz 384,640   # a 16:9 input (about 40% less work)
 
 For every clip, each model finds people and their 17 body points, ByteTrack follows them (the same
 tracker settings VIGIL uses), and the result goes through VIGIL's own fall detector with the room's
 bed and couch areas. A clip whose name contains "_fall_" is a real fall; the others are ordinary
 activity. It prints, per model: falls caught, ordinary activity left alone, frames per second on
-this machine, how often a person was found, and average body-point confidence.
+this machine (p50 and p95 per frame, warm-up excluded), how often a person was found, average
+body-point confidence and leg-point confidence, and extra track ids in one-person clips (ID switches).
+Clips named _night_ (fall_lab --night) are also scored on their own.
 
 Switch only if the new model catches at least as many falls, leaves ordinary activity alone at
-least as well, and runs at least as fast. To switch, add to the camera service:
-    Environment=VIGIL_POSE_MODEL=yolo11n-pose.pt
+least as well, and its p95 frame time still fits 12 frames a second. To switch, add to the camera service:
+    Environment=VIGIL_POSE_MODEL=yolo26s-pose.engine
 Nothing leaves the Jetson; the clips are read locally.
 """
 import glob
@@ -38,8 +43,17 @@ def load_zones():
         return []
 
 
-def keypoint_tracks(model, path, tracker_cfg):
-    """{track id: [(t, 17x3 keypoints in pixels)]}, frame size, frames/s of inference, found ratio, mean conf."""
+LOWER = [11, 12, 13, 14, 15, 16]          # hips, knees, ankles: the points the fall rules lean on
+
+
+def pct(xs, q):
+    """q-th percentile of a list (0 when empty)."""
+    return float(np.percentile(xs, q)) if xs else 0.0
+
+
+def keypoint_tracks(model, path, tracker_cfg, imgsz=None):
+    """{track id: [(t, 17x3 keypoints in pixels)]}, frame size, and per-clip stats:
+    per-frame ms, found ratio, mean conf, lower-body conf (POSE_COMPARE_V2)."""
     import cv2
     times = None
     try:
@@ -48,11 +62,12 @@ def keypoint_tracks(model, path, tracker_cfg):
     except (OSError, ValueError, KeyError):
         pass
     cap = cv2.VideoCapture(path)
-    tracks, n, found, confs, spent, shape = {}, 0, 0, [], 0.0, None
+    tracks, n, found, confs, low, ms, shape = {}, 0, 0, [], [], [], None
     try:
         model.predictor = None                     # fresh tracker state for every clip
     except Exception:
         pass
+    kw = {"imgsz": imgsz} if imgsz else {}
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -61,8 +76,8 @@ def keypoint_tracks(model, path, tracker_cfg):
         t = times[n] if times and n < len(times) else n / 15.0
         n += 1
         t0 = time.time()
-        r = model.track(frame, persist=True, tracker=tracker_cfg, verbose=False)[0]
-        spent += time.time() - t0
+        r = model.track(frame, persist=True, tracker=tracker_cfg, verbose=False, **kw)[0]
+        ms.append((time.time() - t0) * 1000.0)
         if r.keypoints is None or len(r.keypoints.data) == 0:
             continue
         found += 1
@@ -71,60 +86,130 @@ def keypoint_tracks(model, path, tracker_cfg):
         for tid, kp in zip(ids, kps):
             tracks.setdefault(int(tid), []).append((t, kp.astype(np.float32)))
             confs.append(float(kp[:, 2].mean()))
+            low.append(float(kp[LOWER, 2].mean()))
     cap.release()
-    return tracks, shape, (n / spent if spent else 0.0), (found / n if n else 0.0), (float(np.mean(confs)) if confs else 0.0)
+    return tracks, shape, {"ms": ms[3:] or ms,           # the first frames include warm-up
+                           "found": found / n if n else 0.0,
+                           "conf": float(np.mean(confs)) if confs else 0.0,
+                           "low": float(np.mean(low)) if low else 0.0}
+
+
+def decide(base, other, budget_ms=1000.0 / 12):
+    """POSE_COMPARE_V2: switch only if falls caught and ordinary activity left alone are both at least as good,
+    and the slow frames (p95) still fit 12 frames a second."""
+    reasons = []
+    if other["caught"] < base["caught"]:
+        reasons.append("misses %d fall(s) the current model caught" % (base["caught"] - other["caught"]))
+    if other["quiet"] < base["quiet"]:
+        reasons.append("%d more false alarm(s)" % (base["quiet"] - other["quiet"]))
+    if other["p95"] > budget_ms:
+        reasons.append("p95 %.0f ms is over the %.0f ms a frame that 12 fps allows" % (other["p95"], budget_ms))
+    return (not reasons), reasons
+
+
+def default_models():
+    """Today's model, its TensorRT engine if exported, and the YOLO26 candidates (engines preferred)."""
+    out = ["yolov8n-pose.pt"]
+    for stem in ("yolov8n-pose", "yolo26n-pose", "yolo26s-pose"):
+        eng = os.path.join(BASE, stem + ".engine")
+        if os.path.exists(eng):
+            out.append(eng)
+        elif stem != "yolov8n-pose":
+            out.append(stem + ".pt")
+    return out
+
+
+def arg(flag, default=None):
+    if flag in sys.argv:
+        i = sys.argv.index(flag)
+        if i + 1 < len(sys.argv):
+            v = sys.argv[i + 1]
+            del sys.argv[i:i + 2]
+            return v
+    return default
 
 
 def main():
+    tracker = arg("--tracker")
+    imgsz = arg("--imgsz")
+    if imgsz:
+        imgsz = [int(x) for x in imgsz.split(",")] if "," in imgsz else int(imgsz)
     from ultralytics import YOLO                    # first: fall_eval stubs ultralytics if it is missing
     import fall_eval                                # VIGIL's own fall detector, replayed offline
-    models = sys.argv[1:3] if len(sys.argv) >= 3 else ["yolov8n-pose.pt", "yolo11n-pose.pt"]
+    models = sys.argv[1:] or default_models()
     clips = sorted(glob.glob(os.path.join(BASE, "fall_probes", "videos", "*.mp4")))
     if not clips:
         sys.exit("No clips yet. Run: python3 ~/VIGIL/tests/fall_lab.py --video")
-    tracker = os.path.join(BASE, "vigil_bytetrack.yaml")
-    if not os.path.exists(tracker):
-        tracker = os.path.join(HERE, "..", "jetson-backend", "vigil_bytetrack.yaml")
+    if not tracker:
+        tracker = os.path.join(BASE, "vigil_bytetrack.yaml")
+        if not os.path.exists(tracker):
+            tracker = os.path.join(HERE, "..", "jetson-backend", "vigil_bytetrack.yaml")
     zones = load_zones()
-    print("%d clips, %d bed/couch areas\n" % (len(clips), len(zones)))
+    print("%d clips, %d bed/couch areas, tracker %s%s\n" % (len(clips), len(zones), os.path.basename(tracker),
+                                                           ", imgsz %s" % (imgsz,) if imgsz else ""))
     summary = {}
     for m in models:
         try:
-            model = YOLO(m)
+            model = YOLO(m, task="pose")
         except Exception as e:
-            print("%s: could not load (%s). YOLO11 needs ultralytics 8.3 or newer: pip install -U ultralytics" % (m, e))
+            print("%s: could not load (%s).\n  YOLO26 needs ultralytics 8.4 or newer; an .engine is made by "
+                  "tools/export_engines.sh on this Jetson.\n" % (m, e))
             continue
-        caught = falls = quiet = ordinary = 0
-        fps_all, found_all, conf_all = [], [], []
+        st = {"caught": 0, "falls": 0, "quiet": 0, "ordinary": 0, "ms": [], "found": [], "conf": [], "low": [],
+              "extra_tracks": 0, "single": 0, "night_caught": 0, "night_falls": 0}
         print("== %s" % m)
         for c in clips:
             name = os.path.basename(c)
             is_fall = "_fall_" in name
-            tracks, shape, fps, found, conf = keypoint_tracks(model, c, tracker)
-            fps_all.append(fps); found_all.append(found); conf_all.append(conf)
+            night = "_night" in name
+            tracks, shape, cs = keypoint_tracks(model, c, tracker, imgsz)
+            st["ms"] += cs["ms"]; st["found"].append(cs["found"]); st["conf"].append(cs["conf"]); st["low"].append(cs["low"])
+            real = [v for v in tracks.values() if len(v) >= 5]
+            if "two_people" not in name:            # one person in the clip: more than one track is an ID switch
+                st["single"] += 1
+                st["extra_tracks"] += max(0, len(real) - 1)
             alerted = False
-            for frames in tracks.values():
-                if len(frames) < 5 or shape is None:
+            for frames in real:
+                if shape is None:
                     continue
                 fall_at, floor_at = fall_eval.run(frames, shape, zones)
                 if fall_at is not None or (is_fall and floor_at is not None):
                     alerted = True
                     break
             if is_fall:
-                falls += 1; caught += alerted
+                st["falls"] += 1; st["caught"] += alerted
+                if night:
+                    st["night_falls"] += 1; st["night_caught"] += alerted
             else:
-                ordinary += 1; quiet += not alerted
-            print("  %-5s %-46s %s" % ("fall" if is_fall else "ok", name[:46],
-                                        ("RIGHT" if alerted == is_fall else "WRONG") + ("  (alert)" if alerted else "")))
-        summary[m] = (caught, falls, quiet, ordinary, np.mean(fps_all), np.mean(found_all), np.mean(conf_all))
-    print("\n%-20s %-14s %-18s %-8s %-10s %s" % ("model", "falls caught", "ordinary left alone", "fps", "person found", "point conf"))
-    for m, (c, f, q, o, fps, fd, cf) in summary.items():
-        print("%-20s %-14s %-18s %-8.1f %-10s %.2f" % (m, "%d/%d" % (c, f), "%d/%d" % (q, o), fps, "%.0f%%" % (fd * 100), cf))
-    if len(summary) == 2:
-        (a, sa), (b, sb) = summary.items()
-        better = sb[0] >= sa[0] and sb[2] >= sa[2] and sb[4] >= sa[4] * 0.95
-        print("\n%s %s." % (b, "is at least as good on every count: worth switching" if better
-                            else "is not better on every count: keep %s" % a))
+                st["ordinary"] += 1; st["quiet"] += not alerted
+            print("  %-5s %-46s %s  tracks %d" % ("fall" if is_fall else "ok", name[:46],
+                                                  ("RIGHT" if alerted == is_fall else "WRONG") + ("  (alert)" if alerted else "        "),
+                                                  len(real)))
+        st["p50"], st["p95"] = pct(st["ms"], 50), pct(st["ms"], 95)
+        summary[m] = st
+    if not summary:
+        sys.exit("No model could be loaded.")
+    print("\n%-28s %-8s %-9s %-7s %-7s %-7s %-6s %-6s %s" % ("model", "falls", "ordinary", "p50 ms", "p95 ms", "found",
+                                                            "conf", "legs", "extra tracks"))
+    for m, x in summary.items():
+        print("%-28s %-8s %-9s %-7.1f %-7.1f %-7s %-6.2f %-6.2f %d in %d one-person clips%s" % (
+            os.path.basename(m)[:28], "%d/%d" % (x["caught"], x["falls"]), "%d/%d" % (x["quiet"], x["ordinary"]),
+            x["p50"], x["p95"], "%.0f%%" % (np.mean(x["found"]) * 100), np.mean(x["conf"]), np.mean(x["low"]),
+            x["extra_tracks"], x["single"],
+            "  night falls %d/%d" % (x["night_caught"], x["night_falls"]) if x["night_falls"] else ""))
+    names = list(summary)
+    base = summary[names[0]]
+    print("\nCompared with %s (legs = mean confidence of hips, knees and ankles):" % os.path.basename(names[0]))
+    ok_models = []
+    for m in names[1:]:
+        good, why = decide(base, summary[m])
+        print("  %-28s %s" % (os.path.basename(m)[:28], "at least as good on every count" if good else "keep the current model: " + "; ".join(why)))
+        if good:
+            ok_models.append(m)
+    if ok_models:
+        best = max(ok_models, key=lambda m: (summary[m]["caught"], summary[m]["quiet"], np.mean(summary[m]["low"]), -summary[m]["p95"]))
+        print("\nBest candidate: %s. Send this table before switching; to switch, the camera service gets\n"
+              "    Environment=VIGIL_POSE_MODEL=%s" % (os.path.basename(best), best))
 
 
 if __name__ == "__main__":

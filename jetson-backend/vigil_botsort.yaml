@@ -1,0 +1,15 @@
+# TRACKER_CHECK_V1: candidate tracker for tools/pose_compare.py --tracker. NOT used by the camera service
+# (it uses vigil_bytetrack.yaml) until the comparison shows fewer ID switches with no fall missed.
+# BoT-SORT with appearance re-ID and no camera-motion compensation (VIGIL's camera never moves).
+tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.5     # same ghost filtering as vigil_bytetrack.yaml
+track_buffer: 120         # frames, about 10 s at 12 fps
+match_thresh: 0.8
+fuse_score: True
+gmc_method: none          # fixed camera: motion compensation only costs CPU
+proximity_thresh: 0.5
+appearance_thresh: 0.8    # appearance used only when boxes overlap (IoU >= 0.5)
+with_reid: True
+model: auto               # the pose model's own features; if your ultralytics rejects this, use yolo26n-cls.pt
