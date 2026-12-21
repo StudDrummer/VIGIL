@@ -1,7 +1,7 @@
 # CI_V1: every push and pull request is checked the same way, so nothing reaches 'stable' (which
 # every box, the cloud and the Jetson update themselves from) without passing.
 #   1. secret check   (this repository is public)
-#   2. app type check (TypeScript)
+#   2. app type check (TypeScript) and production bundle
 #   3. every test that needs no camera, Jetson or network (tests/run_all.sh)
 name: CI
 on:
@@ -29,6 +29,8 @@ jobs:
           node-version: 20
       - run: npm install --no-audit --no-fund --ignore-scripts --legacy-peer-deps
       - run: npx tsc --noEmit
+      # the same JavaScript bundle Xcode makes: catches a dependency that type-checks but does not build
+      - run: npx react-native bundle --platform ios --dev false --entry-file index.js --bundle-output /tmp/main.jsbundle
 
   tests:
     runs-on: ubuntu-latest
