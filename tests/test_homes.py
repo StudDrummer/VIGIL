@@ -67,9 +67,11 @@ def fake_post(url, json=None, headers=None, timeout=None, **kw):
         if any((p["name"] or "").lower() == json["name"].lower() for p in PEOPLE[sid]):
             return R(409, {"status": "error", "reason": "already there"})
         _n[0] += 1
-        pid = "p%d" % _n[0]
+        pid = "named_%d" % _n[0]
         PEOPLE[sid].append({"id": pid, "name": json["name"], "is_resident": json.get("is_resident", 0),
-                            "photo_b64": json.get("photo_b64"), "last_seen_at": None})
+                            "photo_b64": json.get("photo_b64"),
+                            # like Server.py /persons/new: both are "now", though nobody was seen
+                            "first_seen_at": "2026-12-21T23:00:00", "last_seen_at": "2026-12-21T23:00:00"})
         return R(200, {"status": "ok", "person_id": pid})
     if path.endswith("/identify"):
         pid = path.split("/")[2]
@@ -164,6 +166,7 @@ pp = {p["name"]: p for p in r["people"]}
 check("people are listed once per home", sorted(pp) == ["Dad", "Mom", "Nani", "Rushil"], sorted(pp))
 check("last seen is the latest room", pp["Rushil"]["last_room"] == "Kitchen" and pp["Rushil"]["last_seen_at"] == "2026-12-21T11:00:00", pp["Rushil"])
 check("each room's record is listed", sorted(x["room"] for x in pp["Rushil"]["rooms"]) == ["Kitchen", "Living room"], pp["Rushil"])
+check("someone only copied to a room was not seen there", pp["Dad"]["last_room"] is None, pp["Dad"])
 check("visitors are counted per room", r["visitors"] == [{"site_id": "home02", "room": "Kitchen", "count": 1}], r["visitors"])
 
 # ---- one alert list for the home, saying which room
@@ -199,6 +202,25 @@ gateway.send_apns = lambda uids, title, body, **kw: sent.append((title, body)) o
 C.post("/internal/push/home01", json={"title": "VIGIL: possible fall", "message": "Please check now."},
        headers={"X-VIGIL-Key": "k-home01"})
 check("the push names the room and home", sent and "Living room" in sent[0][1] and "Lal Family Home" in sent[0][1], sent)
+
+# merging two entries of one person, and a camera that was reset, are not removals
+person("home03", "Asha"); person("home03", "Asha"); person("home03", "Ravi")
+C.post("/auth/site/home03/settings", json={"home": "Lal Family Home"}, headers=me)
+gateway.sync_all_homes()
+PEOPLE["home03"].pop(0)
+gateway.sync_all_homes()
+PEOPLE["home03"][:] = []
+gateway.sync_all_homes()
+check("a reset camera gets everyone back", {"Asha", "Ravi"} <= set(names("home03")), names("home03"))
+# two syncs at once
+import threading  # noqa: E402
+person("home01", "Priya")
+ts = [threading.Thread(target=gateway.sync_all_homes) for _ in range(4)]
+[t.start() for t in ts]; [t.join() for t in ts]
+con = gateway.sqlite3.connect(gateway.DB_PATH)
+check("syncs at the same moment add once and mark nobody removed",
+      names("home02").count("Priya") == 1 and names("home03").count("Priya") == 1 and
+      not con.execute("SELECT 1 FROM home_gone g JOIN home_links l ON l.key=g.key AND l.site_id=g.site_id").fetchall())
 
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)

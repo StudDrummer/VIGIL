@@ -17,8 +17,8 @@ body-point confidence and leg-point confidence, and extra track ids in one-perso
 Clips named _night_ (fall_lab --night) are also scored on their own.
 
 Switch only if the new model catches at least as many falls, leaves ordinary activity alone at
-least as well, and its p95 frame time still fits 12 frames a second. To switch, add to the camera service:
-    Environment=VIGIL_POSE_MODEL=yolo26s-pose.engine
+least as well, and its p95 frame time still fits 12 frames a second. The camera service
+(VIGIL_POSE_MODEL) is switched afterwards, together with its ultralytics version, never by this tool.
 Nothing leaves the Jetson; the clips are read locally.
 """
 import glob
@@ -206,10 +206,13 @@ def main():
         print("  %-28s %s" % (os.path.basename(m)[:28], "at least as good on every count" if good else "keep the current model: " + "; ".join(why)))
         if good:
             ok_models.append(m)
-    if ok_models:
+    if base["falls"] < 5 or base["caught"] == 0:
+        print("\nToo little to decide on: %d fall clips, %d caught by today's model. No model is recommended."
+              % (base["falls"], base["caught"]))
+    elif ok_models:
         best = max(ok_models, key=lambda m: (summary[m]["caught"], summary[m]["quiet"], np.mean(summary[m]["low"]), -summary[m]["p95"]))
-        print("\nBest candidate: %s. Send this table before switching; to switch, the camera service gets\n"
-              "    Environment=VIGIL_POSE_MODEL=%s" % (os.path.basename(best), best))
+        print("\nBest candidate: %s. Send this table. Do not switch the camera service yourself: it runs an older\n"
+              "ultralytics, which has to be updated and tested together with the new model." % os.path.basename(best))
 
 
 if __name__ == "__main__":

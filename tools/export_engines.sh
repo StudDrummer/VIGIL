@@ -41,11 +41,29 @@ PY
 VENV="$HOME/vigil-models"
 if [ ! -x "$VENV/bin/python3" ]; then
   echo "== Making $VENV (uses this Jetson's own torch and TensorRT; adds ultralytics 8.4+ only there)"
-  python3 -m venv --system-site-packages "$VENV" && "$VENV/bin/pip" install -q "ultralytics>=8.4.0" \
-    || { echo "Could not install ultralytics 8.4 in $VENV (if venv is missing: sudo apt install python3-venv; YOLO26 needs Python 3.8+). Nothing else was changed."; exit 1; }
+  # Hold torch, torchvision and numpy at the versions this Jetson already has: pip's own torch for ARM has
+  # no GPU support, and a newer numpy breaks NVIDIA's build.
+  CON="$(mktemp)"
+  python3 - > "$CON" <<'PYC'
+import importlib
+for m in ("torch", "torchvision", "numpy"):
+    try:
+        print("%s==%s" % (m, importlib.import_module(m).__version__))
+    except Exception:
+        pass
+PYC
+  if ! python3 -m venv --system-site-packages "$VENV" || ! "$VENV/bin/pip" install -q -c "$CON" "ultralytics>=8.4.0"; then
+    rm -rf "$VENV"        # so the next run starts clean instead of using a half-made one
+    echo "Could not install ultralytics 8.4 in $VENV (if venv is missing: sudo apt install python3-venv)."
+    echo "The camera service was not changed. Send this message; the other labs do not need this step."
+    exit 1
+  fi
 fi
 PY="$VENV/bin/python3"
 "$PY" -c "import ultralytics;print('  ultralytics for the comparison:',ultralytics.__version__)"
+
+"$PY" -c "import torch,sys;sys.exit(0 if torch.cuda.is_available() else 1)" \
+  || { echo "That Python cannot see the Jetson's GPU, so engines cannot be built. Send this output."; exit 1; }
 
 MODELS="yolov8n-pose.pt"
 [ "${1:-}" = "--with-yolo26" ] && MODELS="$MODELS yolo26n-pose.pt yolo26s-pose.pt"

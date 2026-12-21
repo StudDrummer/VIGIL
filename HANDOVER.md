@@ -34,10 +34,15 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
   home picker appears only with two or more homes. tests/test_homes.py.
 
 - Labs upgraded (on main): fall_lab FALL_LAB_V2 (4 new trials, --night, --two-people, --soak, time to first
-  alert, duplicates, long-lie check), pose_compare POSE_COMPARE_V2 (many models, engines, p50/p95 ms, leg
+  alert, duplicates), pose_compare POSE_COMPARE_V2 (many models, engines, p50/p95 ms, leg
   confidence, ID switches, --tracker, --imgsz), tools/export_engines.sh (TensorRT FP16 in ~/vigil-models,
   service untouched), jetson-backend/vigil_botsort.yaml (candidate only). Plan: docs/LABS.md. Research and
   sources: docs/MODEL_RESEARCH.md.
+
+- HOMES_V1 first version shipped 10ba878 on 2026-12-21. Review the same day found and fixed (main, needs
+  "ship it"): a copied person showed as "seen" in a room no camera saw them in; a room that did not answer lost its
+  alerts from the list; overlapping syncs, merges and a reset camera could be taken for removals. App build 20.
+  tests/test_homes_real.py runs Homes against two real camera servers.
 
 ## Decisions
 - Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
@@ -61,7 +66,7 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 3. Labs this weekend; send the tarballs and scores.
 4. After the labs: native navigation branch; cross-camera combined person metrics; share each person's
    learned face embeddings between cameras of one home (today only the enrolment photo is copied).
-5. Owner: "ship it" for HOMES_V1 (gateway on stable), then build 19 with the app side.
+5. Owner: "ship it" for the HOMES_V1 fixes, then build 20.
 
 ## What failed before (do not repeat)
 - Copies to the Mac that did not land: always verify md5 or grep before the owner builds.

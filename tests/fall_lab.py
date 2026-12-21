@@ -69,8 +69,8 @@ TRIALS = [
     ("stumble_catch", False, "Walk, stumble and catch yourself on a chair or the wall WITHOUT going down. Keep walking.", 15),
     ("lie_floor_stretch", False, "Lie down on the floor on purpose, like stretching, for 30 seconds, then get up.", 40),
     ("fall_then_get_up", True, "From KNEELING, fall onto the mattress, stay still 10 s, then get up and walk away.", 30),
-    ("fall_stay_down_75s", True, "From KNEELING, fall onto the mattress and STAY DOWN 75 seconds. VIGIL should alert once, "
-     "then once more at 60 s that you are still on the floor.", 85),
+    ("fall_stay_down_75s", True, "From KNEELING, fall onto the mattress and STAY DOWN 75 seconds. VIGIL should "
+     "alert exactly once: one fall is one alert, and reminders come from the server later.", 85),
 ]
 TWO_PEOPLE = ("fall_two_people", True, "Two people in the room: one walks around, the other falls from KNEELING onto "
               "the mattress and stays still 20 s.", 30)
@@ -444,14 +444,14 @@ def main():
             hits = falls_since(path, off, t0, last_id)
             ok = bool(hits) == is_fall
             first, dups, floor = alert_timing(db_fall_rows(last_id), t0) if last_id is not None else (None, 0, False)
-            if label.startswith("fall_stay_down") and not floor:
-                ok = False                             # the "still on the floor" alert is the point of this trial
+            if label.startswith("fall_stay_down") and (dups or (first is not None and floor)):
+                ok = False                             # FALL_EPISODE_V1: one stay on the floor is one alert
             results.append({"label": label, "is_fall": is_fall, "alerted": bool(hits), "log": hits, "probe": name,
                             "first_alert_s": first, "duplicates": dups, "floor_alert": floor, "right": ok})
             print("    %s  VIGIL %s%s%s%s" % ("RIGHT" if ok else "WRONG", "raised a fall alert" if hits else "stayed quiet",
                                           " after %.0f s" % first if first is not None else "",
                                           ", %d duplicate(s)" % dups if dups else "",
-                                          ", then 'still on the floor'" if floor else ""))
+                                          " (on-the-floor alert)" if floor else ""))
             json.dump(results, open(saved, "w"), indent=1)
             if i < len(TRIALS):
                 countdown(GAP_S, "stand up and rest")

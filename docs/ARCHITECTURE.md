@@ -68,6 +68,8 @@ or on the VIGIL Cloud server with a small relay box next to the camera.
   An owner can lock a camera to stick figures only (enforced by the gateway
   and the camera), and every opening of live video is logged.
 - A person marked away is never given to anyone the camera sees.
+- Cameras in one home share who its people are (name, details, photo, consent), copied by the gateway;
+  what each camera measures and its identity templates stay in that camera's own store.
 - Each camera has its own database and its own container; the gateway checks
   the signed-in person's access on every request.
 - Biometric templates, databases and credentials are excluded from this

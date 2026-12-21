@@ -957,10 +957,12 @@ def _sync_home(ids):
     if len(ids) < 2:
         return []
     all_s, names = sites(), _site_names()
-    got = _ask_sites(ids, "/persons", timeout=20)
-    live = [sid for sid in ids if isinstance(got.get(sid), list)]
-    skipped = [_room_name(sid, names, all_s) for sid in ids if sid not in live]
     with _HOME_LOCK:
+        # read inside the lock: a list read before another pass finished would make the people that
+        # pass just added look as if someone had removed them
+        got = _ask_sites(ids, "/persons", timeout=20)
+        live = [sid for sid in ids if isinstance(got.get(sid), list)]
+        skipped = [_room_name(sid, names, all_s) for sid in ids if sid not in live]
         c = sqlite3.connect(DB_PATH, timeout=10)
         link = {(r[0], r[1]): [r[2], r[3]] for r in c.execute(
             "SELECT site_id, person_id, key, name FROM home_links WHERE site_id IN (%s)" % ",".join("?" * len(ids)), ids)}
@@ -994,7 +996,12 @@ def _sync_home(ids):
         # 2. someone removed from a camera that answered stays removed there
         for (sid, pid), lk in list(link.items()):
             if sid in people and pid not in people[sid]:
-                c.execute("INSERT OR IGNORE INTO home_gone (key, site_id) VALUES (?,?)", (lk[0], sid))
+                # merging two entries of one person removes an entry, not the person; and a camera whose
+                # whole list is empty was reset or replaced, not emptied by hand one person at a time
+                still = any(o != pid and (link.get((sid, o)) or [None, ""])[0] == lk[0] or
+                            nm(q).lower() == lk[1].lower() for o, q in people[sid].items())
+                if people[sid] and not still:
+                    c.execute("INSERT OR IGNORE INTO home_gone (key, site_id) VALUES (?,?)", (lk[0], sid))
                 c.execute("DELETE FROM home_links WHERE site_id=? AND person_id=?", (sid, pid))
                 del link[(sid, pid)]
         # 3. everyone named gets one home-wide key (the same name on two cameras is the same person)
@@ -1005,6 +1012,7 @@ def _sync_home(ids):
                 k = next((lk[0] for (osid, opid), lk in link.items()
                           if lk[1].lower() == nm(p).lower() and osid in ids), None) or secrets.token_hex(8)
                 link[(sid, pid)] = [k, nm(p)]
+                c.execute("DELETE FROM home_gone WHERE key=? AND site_id=?", (k, sid))   # added back by hand
         # 4. each camera that is missing someone gets them, photo and all
         gone = {(r[0], r[1]) for r in c.execute("SELECT key, site_id FROM home_gone")}
         members = {}
@@ -1015,7 +1023,8 @@ def _sync_home(ids):
             src = [people[sid][pid] for sid, pid in ms if sid in people and pid in people[sid]]
             if not src:
                 continue
-            src.sort(key=lambda p: (not p.get("photo_b64"), -len(str(p.get("last_seen_at") or ""))))
+            src.sort(key=lambda p: str(p.get("last_seen_at") or ""), reverse=True)     # newest first,
+            src.sort(key=lambda p: not p.get("photo_b64"))                             # with a photo before without
             for t in live:
                 if t in have or (k, t) in gone:
                     continue
@@ -1067,7 +1076,7 @@ def home_alerts(site_id):
     if not (_role(site_id) or g.is_admin):
         return jsonify({"status": "error", "reason": "not your camera"}), 403
     ids, names, all_s = _my_home(site_id), _site_names(), sites()
-    got = _ask_sites(ids, "/alerts/all")
+    got = _ask_sites(ids, "/alerts/all", timeout=4)      # one stuck room must not hold back a fall in another
     out = []
     for sid in ids:
         for a in got.get(sid) or []:
@@ -1097,6 +1106,8 @@ def home_people(site_id):
             m = merged.setdefault(name.lower(), {"name": name, "is_resident": False, "last_seen_at": None,
                                                  "last_room": None, "last_site_id": None, "rooms": []})
             seen = p.get("last_seen_at")
+            if str(p.get("id") or "").startswith("named_") and seen == p.get("first_seen_at"):
+                seen = None      # added by hand or copied here, and never yet seen by this camera
             m["is_resident"] = m["is_resident"] or bool(p.get("is_resident"))
             m["rooms"].append({"site_id": sid, "room": room, "person_id": p.get("id"), "last_seen_at": seen,
                                "away": bool(p.get("away"))})

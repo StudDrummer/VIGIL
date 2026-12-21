@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (19)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (20)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -4817,6 +4817,8 @@ export default function App() {
   const lastAlertUrl=useRef('');
   const homeCfgRef=useRef<CloudCfg|null>(null);   // HOMES_V1: set from the signed-in cameras below
   const homeSyncRef=useRef<(()=>void)|null>(null);
+  const [silentRooms,setSilentRooms]=useState<string[]>([]);   // HOMES_V1: rooms whose alerts could not be read just now
+  const alertsRef=useRef<AlertEntry[]>([]);alertsRef.current=alerts;
   const fetchAlerts=useCallback(async()=>{
     try{
       // HOMES_V1: with two or more rooms in this home, one list from every room, each saying which room
@@ -4826,9 +4828,21 @@ export default function App() {
       let list:any=null;
       if(mates.length>=2&&c){
         // a gateway from before HOMES_V1 has no home list (404): show this room's alerts as before
-        try{list=(await AX.get(`${c.gateway}/auth/home/${c.siteId}/alerts`,{timeout:10000})).data?.alerts;}
+        try{
+          const d=(await AX.get(`${c.gateway}/auth/home/${c.siteId}/alerts`,{timeout:10000})).data;
+          if(homeCfgRef.current?.siteId!==c.siteId)return;                 // another home was opened meanwhile
+          list=d?.alerts;
+          // a room that did not answer keeps the alerts it last sent: an open fall never disappears because of the network
+          const off:{id:string;name:string}[]=(Array.isArray(d?.rooms)?d.rooms:[]).filter((x:any)=>!x.ok);
+          setSilentRooms(off.map(x=>x.name));
+          if(Array.isArray(list)&&off.length){
+            const kept=alertsRef.current.filter(a=>off.some(x=>x.id===a.site_id));
+            list=[...list,...kept].sort((a:any,b:any)=>String(b.detected_at||'').localeCompare(String(a.detected_at||'')));
+          }
+        }
         catch(e:any){if(e?.response?.status!==404)throw e;}
       }
+      if(mates.length<2)setSilentRooms(p=>p.length?[]:p);
       if(!Array.isArray(list))list=(await AX.get(`${url()}/alerts/all`)).data;
       if(Array.isArray(list)){
         // HAPTICS_V1: a new fall while the app is open is felt, not only seen
@@ -6020,7 +6034,8 @@ export default function App() {
     <ScrollView showsVerticalScrollIndicator={false} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
       <View style={s.pageHead}>
         <Text style={s.pageTitle}>Alerts</Text>
-        <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:'All clear'}</Text>
+        <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:silentRooms.length?'No open alerts from the rooms that answered':'All clear'}</Text>
+        {silentRooms.length>0&&<Text style={{color:C.orange,fontSize:13,marginTop:6,lineHeight:18}}>{`Could not reach ${silentRooms.join(', ')} just now. New alerts from there are not in this list.`}</Text>}
         {alerts.length>0&&<TouchableOpacity accessibilityRole="button" style={{position:'absolute',right:16,top:14,padding:6}}
           onPress={async()=>{   // CLEAR_ALERTS_V1 + UNDO_CLEAR_V1: clear at once, Undo for a few seconds instead of "Are you sure?"
             const openFalls=alerts.filter(a=>a.alert_type==='fall'&&!a.seen).length;

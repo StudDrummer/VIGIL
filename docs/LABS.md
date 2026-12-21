@@ -9,7 +9,7 @@ Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 | # | Command (Jetson) | Time | Decides |
 |---|---|---|---|
 | 1 | `python3 ~/VIGIL/tests/fall_lab.py --check` | 1 min | Nothing runs until every line says OK. Also prints the Jetson's temperature |
-| 2 | `python3 ~/VIGIL/tests/fall_lab.py --video` | about 40 min | Today's fall accuracy in daylight: falls caught, false alarms, time to first alert, duplicate alerts, the "still on the floor" alert at 60 s (trial fall_stay_down_75s), fall-then-get-up |
+| 2 | `python3 ~/VIGIL/tests/fall_lab.py --video` | about 40 min | Today's fall accuracy in daylight: falls caught, false alarms, time to first alert, duplicate alerts (trial fall_stay_down_75s must give exactly one alert), fall-then-get-up |
 | 3 | `python3 ~/VIGIL/tests/fall_lab.py --video --night` | about 40 min | The same with the lights off (IR night vision). Night is where pose models are weakest |
 | 4 | `python3 ~/VIGIL/tests/fall_lab.py --video --two-people` (optional, needs a second person) | about 45 min | Whether a fall is caught when someone else is moving in the room |
 | 5 | `python3 ~/VIGIL/tests/identity_lab.py` | about 20 min | Whether names stay right on each camera |
