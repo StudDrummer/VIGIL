@@ -105,6 +105,24 @@ type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolea
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
 type CloudCfg  = {gateway:string;token:string;email:string;sites:CloudSite[];siteId:string};
 
+// HOMES_V1: cameras that share a home name are one home. A camera with no home is a home of its own.
+const homeKey=(h?:string|null)=>(h||'').trim().toLowerCase().replace(/\s+/g,' ');
+const homeLabel=(x:CloudSite)=>(x.home||'').trim()||x.name;
+function homeSitesOf(sites:CloudSite[],siteId:string){
+  const cur=sites.find(x=>x.id===siteId);
+  if(!cur)return[] as CloudSite[];
+  const k=homeKey(cur.home);
+  return k?sites.filter(x=>homeKey(x.home)===k):[cur];
+}
+function homesOf(sites:CloudSite[]){   // one entry per home, its cameras in name order
+  const out:{key:string;label:string;sites:CloudSite[]}[]=[];
+  sites.forEach(x=>{const k=homeKey(x.home)||'cam:'+x.id;let h=out.find(o=>o.key===k);
+    if(!h){h={key:k,label:homeLabel(x),sites:[]};out.push(h);}h.sites.push(x);});
+  out.forEach(h=>h.sites.sort((a,b)=>a.name.localeCompare(b.name)));
+  return out.sort((a,b)=>a.label.localeCompare(b.label));
+}
+const ROOM_IDEAS=['Living room','Bedroom','Kitchen','Hallway','Dining room','Family room'];
+
 // CAMERA_PICKER_V1: one tap to choose another camera from wherever its settings are open
 function pickCamera(cfg:CloudCfg,onPick:(id:string)=>void){
   const list=cfg.sites;
@@ -423,6 +441,7 @@ interface AlertEntry {
   id:number; alert_type:string; detected_at:string;
   payload:any; seen:number; created_at:string;
   outcome?:'real'|'false_alarm'|'unsure'|null; outcome_by?:string|null;   // OUTCOME_V1
+  site_id?:string; room?:string; key?:string;                              // HOMES_V1: which room of the home
 }
 interface DebugEntry { ts:string; level:'INFO'|'WARN'|'ERROR'|'OK'; msg:string; }
 
@@ -886,7 +905,7 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
     catch(e:any){setLocked(!v);setErr(e?.response?.data?.reason||'Could not change that. Check the internet connection.');}
   };
   const others=cfg.sites.filter(x=>x.id!==site.id);
-  const homes=Array.from(new Set(others.map(x=>x.home).filter(Boolean))) as string[];
+  const homes=homesOf(others.filter(x=>!!(x.home||'').trim())).map(x=>x.label);   // HOMES_V1
   const h={timeout:15000,headers:{'X-VIGIL-Key':cfg.token}};
   const save=async()=>{
     if(!name.trim()){setErr('Type a name, like Nani\'s bedroom.');return;}
@@ -910,17 +929,17 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
         <SheetBar onClose={onClose}/>
         <ScrollView style={{flex:1}} contentContainerStyle={{padding:20,paddingBottom:36}} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Camera details</Text>
-          <Text style={{color:C.sub,fontSize:14,marginTop:16,fontWeight:'600'}}>Name</Text>
-          <TextInput style={inp} value={name} onChangeText={setName} placeholder="e.g. Nani's bedroom" placeholderTextColor={C.muted} autoCapitalize="sentences" maxLength={40}/>
+          <Text style={{color:C.sub,fontSize:14,marginTop:16,fontWeight:'600'}}>Room</Text>
+          <TextInput style={inp} value={name} onChangeText={setName} placeholder="e.g. Living room" placeholderTextColor={C.muted} autoCapitalize="sentences" maxLength={40} accessibilityLabel="Room name"/>
           <Text style={{color:C.sub,fontSize:14,marginTop:16,fontWeight:'600'}}>Home</Text>
-          <TextInput style={inp} value={home} onChangeText={setHome} placeholder="e.g. Nani's flat, Pune" placeholderTextColor={C.muted} autoCapitalize="words" maxLength={40}/>
+          <TextInput style={inp} value={home} onChangeText={setHome} placeholder="e.g. Lals Home" placeholderTextColor={C.muted} autoCapitalize="words" maxLength={40} accessibilityLabel="Home name"/>
           {homes.length>0&&(
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:10}}>
               {homes.map(x=>(
-                <TouchableOpacity key={x} onPress={()=>setHome(x)} style={{paddingHorizontal:12,paddingVertical:7,borderRadius:16,borderWidth:1,borderColor:home===x?C.green:C.border,backgroundColor:home===x?C.green+'22':'transparent'}}>
-                  <Text style={{color:home===x?C.green:C.text,fontSize:13,fontWeight:'600'}}>Same home: {x}</Text></TouchableOpacity>))}
+                <TouchableOpacity key={x} onPress={()=>setHome(x)} accessibilityRole="button" style={{paddingHorizontal:12,paddingVertical:10,minHeight:44,justifyContent:'center',borderRadius:22,borderWidth:1,borderColor:homeKey(home)===homeKey(x)?C.green:C.border,backgroundColor:homeKey(home)===homeKey(x)?C.green+'22':'transparent'}}>
+                  <Text style={{color:homeKey(home)===homeKey(x)?C.green:C.text,fontSize:14,fontWeight:'600'}}>{x}</Text></TouchableOpacity>))}
             </View>)}
-          <Text style={{color:C.muted,fontSize:12,marginTop:8,lineHeight:17}}>Cameras with the same home are shown together.</Text>
+          <Text style={{color:C.muted,fontSize:12,marginTop:8,lineHeight:17}}>Cameras in the same home share the same people and one list of alerts, each saying which room.</Text>
           {others.length>0&&(<>
             <Text style={{color:C.sub,fontSize:14,marginTop:18,fontWeight:'600'}}>Same people as another camera</Text>
             <TouchableOpacity disabled={busy} onPress={()=>setCopyOpen(true)} style={{paddingVertical:10}}>
@@ -1642,7 +1661,7 @@ type HSForm={id?:string;name:string;resident:boolean;height:string;photo:string|
 const emptyForm=(resident:boolean):HSForm=>({name:'',resident,height:'',photo:null,birthYear:'',sex:'',weight:'',ecName:'',ecPhone:''});
 function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void}){
   const owner=role!=='caregiver';
-  const STEPS=owner?['people','consent','watch','alerts','camera','meet','done']:['alerts','done'];
+  const STEPS=owner?['place','people','consent','watch','alerts','camera','meet','done']:['alerts','done'];   // HOMES_V1: place first
   const [step,setStep]=useState(0);
   const [people,setPeople]=useState<HSPerson[]>([]);
   const [units,setUnits]=useState<'us'|'metric'>('us');
@@ -1658,6 +1677,11 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
   const [teach,setTeach]=useState(false);
   const url=cloudSiteUrl(cfg);
   const site=cfg.sites.find(x=>x.id===cfg.siteId);
+  // HOMES_V1: which home this camera is in, and which room it watches
+  const [roomName,setRoomName]=useState(site&&site.name&&site.name!==cfg.siteId&&!/^(home|site|box)\s*\d+$/i.test(site.name)?site.name:'');
+  const [homeName,setHomeName]=useState((site?.home||'').trim());
+  const homeChoices=homesOf(cfg.sites.filter(x=>x.id!==cfg.siteId&&!!(x.home||'').trim())).map(h=>h.label);
+  const [placeNote,setPlaceNote]=useState<string|null>(null);
   const KEY='vigil_home_setup_'+cfg.siteId;
   const cur=STEPS[step];
   useEffect(()=>{applyCloudHeaders(cfg);},[cfg]);
@@ -1687,10 +1711,30 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
     return()=>{alive=false;};
   },[cur,url]);
   const go=(n:number)=>{setErr(null);setStep(n);AsyncStorage.setItem(KEY,String(n)).catch(()=>{});};
+  const savePlace=async()=>{   // HOMES_V1
+    const room=roomName.trim(),home=homeName.trim();
+    if(!home){setErr('Name the home, for example Lals Home.');return;}
+    if(!room){setErr('Name the room this camera watches, for example Living room.');return;}
+    setBusy(true);setErr(null);
+    const h={timeout:15000,headers:{'X-VIGIL-Key':cfg.token}};
+    try{
+      await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/settings`,{name:room,home},h);
+      const mates=cfg.sites.filter(x=>x.id!==cfg.siteId&&homeKey(x.home)===homeKey(home));
+      if(mates.length){
+        setPlaceNote(`Bringing everyone from ${mates.map(x=>x.name).join(', ')}...`);
+        try{await axios.post(`${cfg.gateway}/auth/home/${cfg.siteId}/sync`,{},{...h,timeout:90000});}catch(_e){}
+        await load();
+      }
+      setPlaceNote(null);haptic('success');
+      go(Math.min(step+1,STEPS.length-1));
+    }catch(e:any){setPlaceNote(null);setErr(e?.response?.data?.reason||'Could not save. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
   const next=()=>go(Math.min(step+1,STEPS.length-1));
   const back=()=>go(Math.max(step-1,0));
   const finish=async()=>{
     await AsyncStorage.removeItem(KEY).catch(()=>{});
+    if(owner)axios.post(`${cfg.gateway}/auth/home/${cfg.siteId}/sync`,{},{timeout:90000,headers:{'X-VIGIL-Key':cfg.token}}).catch(()=>{});   // HOMES_V1
     onDone();
   };
   const fmtH=(cm:number|null)=>cm==null?'':units==='us'?`${Math.floor(cm/2.54/12)}' ${Math.round(cm/2.54)%12}"`:`${Math.round(cm)} cm`;
@@ -1770,10 +1814,36 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
     <View style={{width:26,height:26,borderRadius:8,borderWidth:2,borderColor:on?C.green:C.muted,backgroundColor:on?C.green:'transparent',alignItems:'center',justifyContent:'center'}}>
       {on&&<Check color={'#000'} size={15}/>}</View>);
   const residents=people.filter(p=>p.resident);
-  const canNext=cur==='people'?(people.length>0&&residents.length>0&&!form)
+  const canNext=cur==='place'?(!!roomName.trim()&&!!homeName.trim()&&!busy)
+    :cur==='people'?(people.length>0&&residents.length>0&&!form)
     :cur==='consent'?people.every(p=>p.consent)
     :cur==='watch'?watch!==undefined:true;
+  const chip=(label:string,on:boolean,onPress:()=>void)=>(
+    <TouchableOpacity key={label} onPress={onPress} accessibilityRole="button" accessibilityState={{selected:on}}
+      style={{paddingHorizontal:14,paddingVertical:10,minHeight:44,justifyContent:'center',borderRadius:22,borderWidth:1,borderColor:on?C.green:C.border,backgroundColor:on?C.green+'22':C.card}}>
+      <Text style={{color:on?C.green:C.text,fontSize:15,fontWeight:'600'}}>{label}</Text></TouchableOpacity>);
   const body=()=>{switch(cur){
+    case 'place':{   // HOMES_V1
+      const mates=cfg.sites.filter(x=>x.id!==cfg.siteId&&!!homeName.trim()&&homeKey(x.home)===homeKey(homeName));
+      return(<>
+      <H1 t="Where is this camera?" sub="Cameras in the same home share the same people and one list of alerts. Each alert says which room."/>
+      <Text style={{color:C.sub,fontSize:14,marginTop:22,fontWeight:'600'}}>Home</Text>
+      {homeChoices.length>0&&(
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:8}}>
+          {homeChoices.map(x=>chip(x,homeKey(homeName)===homeKey(x),()=>setHomeName(x)))}
+        </View>)}
+      <TextInput style={inp} value={homeName} onChangeText={setHomeName} placeholder={homeChoices.length?'Or a new home, like Nani\'s flat':'For example, Lals Home'}
+        placeholderTextColor={C.muted} autoCapitalize="words" maxLength={40} accessibilityLabel="Home name"/>
+      <Text style={{color:C.sub,fontSize:14,marginTop:22,fontWeight:'600'}}>Room</Text>
+      <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginTop:8}}>
+        {ROOM_IDEAS.filter(r=>!mates.some(m=>m.name.toLowerCase()===r.toLowerCase())).map(r=>chip(r,roomName.trim().toLowerCase()===r.toLowerCase(),()=>setRoomName(r)))}
+      </View>
+      <TextInput style={inp} value={roomName} onChangeText={setRoomName} placeholder="Or type the room, like Nani's bedroom" placeholderTextColor={C.muted}
+        autoCapitalize="sentences" maxLength={40} accessibilityLabel="Room name"/>
+      {mates.length>0&&<Text style={{color:C.green,fontSize:14,marginTop:16,lineHeight:20}}>
+        {`Joins ${mates.map(m=>m.name).join(', ')} in ${homeName.trim()}. Everyone already added there comes to this camera too.`}</Text>}
+      {!!placeNote&&<View style={{flexDirection:'row',alignItems:'center',gap:10,marginTop:14}}><ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:14,flexShrink:1}}>{placeNote}</Text></View>}
+      </>);}
     case 'people':return(<>
       <H1 t="Who lives here?" sub="Add everyone the camera will see most days. VIGIL looks after the people you mark, and learns everyone else so it never mixes them up."/>
       <View style={{flexDirection:'row',backgroundColor:C.card,borderRadius:12,padding:4,marginTop:18,borderWidth:1,borderColor:C.border}}>
@@ -1966,7 +2036,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
         <View style={{flexDirection:'row',gap:12,paddingHorizontal:20,paddingTop:8,paddingBottom:28}}>
           {step>0&&cur!=='done'&&<TouchableOpacity onPress={back} style={{flex:1,backgroundColor:C.fill,borderRadius:100,padding:17,alignItems:'center'}}>
             <Text style={{color:C.text,fontWeight:'700',fontSize:17}}>Back</Text></TouchableOpacity>}
-          <TouchableOpacity disabled={!canNext} onPress={cur==='done'?finish:next}
+          <TouchableOpacity disabled={!canNext} onPress={cur==='done'?finish:cur==='place'?savePlace:next}
             style={[s.btnPrimary,{flex:2,paddingVertical:17},!canNext&&{backgroundColor:C.fill,shadowOpacity:0}]}>
             <Text style={{color:canNext?'#000':C.muted,fontWeight:'700',fontSize:17}}>
               {cur==='done'?'Open VIGIL':cur==='camera'?(frame?'Looks good':'Skip for now'):cur==='meet'?'Later':'Continue'}</Text>
@@ -4597,7 +4667,7 @@ export default function App() {
     }catch(_e){ Alert.alert('Could not change the setting','Check the connection to the camera unit.'); }
   },[]);
   const [fullscreen,setFullscreen]     = useState(false);
-  const [expandedAlert,setExpandedAlert]= useState<number|null>(null);
+  const [expandedAlert,setExpandedAlert]= useState<number|string|null>(null);
   const [replayFrames,setReplayFrames]  = useState<ReplayFrame[]|null>(null);
   const [replayMsg,setReplayMsg]        = useState<string|null>(null);
 
@@ -4743,21 +4813,32 @@ export default function App() {
     }catch(e:any){log('ERROR',`Dashboard: ${e?.message}`);}
   },[log]);
 
-  const lastAlertId=useRef<number|null>(null);
+  const lastAlertKeys=useRef<Set<string>|null>(null);
   const lastAlertUrl=useRef('');
+  const homeCfgRef=useRef<CloudCfg|null>(null);   // HOMES_V1: set from the signed-in cameras below
+  const homeSyncRef=useRef<(()=>void)|null>(null);
   const fetchAlerts=useCallback(async()=>{
     try{
-      const r=await AX.get(`${url()}/alerts/all`);
-      if(Array.isArray(r.data)){
+      // HOMES_V1: with two or more rooms in this home, one list from every room, each saying which room
+      const c=homeCfgRef.current;
+      const mates=c?homeSitesOf(c.sites,c.siteId):[];
+      const scope=mates.length>=2&&c?`home:${c.gateway}:${mates.map(x=>x.id).join(',')}`:url();
+      const r=mates.length>=2&&c?await AX.get(`${c.gateway}/auth/home/${c.siteId}/alerts`,{timeout:10000}):await AX.get(`${url()}/alerts/all`);
+      const list=mates.length>=2?r.data?.alerts:r.data;
+      if(Array.isArray(list)){
         // HAPTICS_V1: a new fall while the app is open is felt, not only seen
-        const newest=r.data.reduce((m:number,a:any)=>Math.max(m,Number(a?.id)||0),0);
-        if(lastAlertUrl.current!==url()){lastAlertUrl.current=url();lastAlertId.current=null;}   // another camera: no buzz for its old alerts
-        if(lastAlertId.current!=null&&r.data.some((a:any)=>a.alert_type==='fall'&&!a.seen&&Number(a.id)>(lastAlertId.current||0)))haptic('warning');
-        lastAlertId.current=Math.max(lastAlertId.current??0,newest);
-        setAlerts(r.data);
+        const k=(a:any)=>String(a?.key||a?.id);
+        if(lastAlertUrl.current!==scope){lastAlertUrl.current=scope;lastAlertKeys.current=null;}   // another camera or home: no buzz for its old alerts
+        const prev=lastAlertKeys.current;
+        if(prev&&list.some((a:any)=>a.alert_type==='fall'&&!a.seen&&!prev.has(k(a))))haptic('warning');
+        lastAlertKeys.current=new Set(list.map(k));
+        setAlerts(list);
       }
     }catch(_){}
   },[]);
+  // HOMES_V1: an alert is answered on the camera that raised it, whichever room is on screen
+  const alertBase=(site?:string)=>{const c=homeCfgRef.current;return site&&c&&site!==c.siteId?cloudSiteUrl(c,site):url();};
+  const isAlert=(a:AlertEntry,id:number,site?:string)=>a.id===id&&(!site||a.site_id===site);
 
   const fetchCameraStatus=useCallback(async()=>{
     try{
@@ -4838,12 +4919,16 @@ export default function App() {
   const savePersonEdit=useCallback(async(p:Person,name:string,isRes:boolean)=>{
     try{
       await AX.post(`${url()}/persons/${p.id}/identify`,{name,is_resident:isRes},{timeout:8000});
+      homeSyncRef.current?.();                     // HOMES_V1: a rename follows to every room
     }catch(e:any){log('ERROR',`Edit person: ${e?.message}`);}
     fetchPersons();
   },[fetchPersons,log]);
   // DELETE_PERSON_APP
   const deletePerson=useCallback((p:Person)=>{
+    const hc=homeCfgRef.current;const mates=hc?homeSitesOf(hc.sites,hc.siteId):[];   // HOMES_V1: say which rooms it affects
+    const here=mates.find(x=>x.id===hc?.siteId);
     Alert.alert(`Delete ${p.name??'this person'}?`,
+      (mates.length>1&&here?`From ${here.name} only. The other rooms in ${homeLabel(here)} keep them. `:'')+
       'Their walking history, baseline and appearance memory are removed. Past alerts stay. This cannot be undone.',[
       {text:'Cancel',style:'cancel'},
       {text:'Delete',style:'destructive',onPress:async()=>{
@@ -4909,11 +4994,12 @@ export default function App() {
     setPendingPersonAlert(null);
     setNamingPersonId(null);
     setNewPersonName('');
+    homeSyncRef.current?.();                       // HOMES_V1: the other rooms learn the name now
     await fetchPersons();
     await fetchPersonAlerts();
   },[fetchPersons,fetchPersonAlerts,log]);
 
-  const acknowledgeAlert=useCallback(async(id:number)=>{
+  const acknowledgeAlert=useCallback(async(id:number,site?:string)=>{
     // Only mark it seen if the server confirms. The previous version
     // swallowed every error and marked it acknowledged regardless, so the
     // button appeared to work for two months while nothing was recorded.
@@ -4925,18 +5011,18 @@ export default function App() {
     }
     try{
       const who = await caregiverName();
-      await AX.post(`${url()}/alerts/${id}/ack`,{acknowledged_by:who});
-      setAlerts(p=>p.map(a=>a.id===id?{...a,seen:1,acknowledged_by:who} as any:a));
+      await AX.post(`${alertBase(site)}/alerts/${id}/ack`,{acknowledged_by:who});
+      setAlerts(p=>p.map(a=>isAlert(a,id,site)?{...a,seen:1,acknowledged_by:who} as any:a));
     }catch(e:any){
       log('ERROR',`Could not acknowledge alert ${id}: ${e?.message??String(e)}`);
     }
   },[log,demoMode]);
   // OUTCOME_V1: what a fall alert turned out to be, and falls VIGIL missed. Saved only if the server confirms.
-  const setOutcome=useCallback(async(id:number,outcome:'real'|'false_alarm'|'unsure')=>{
+  const setOutcome=useCallback(async(id:number,outcome:'real'|'false_alarm'|'unsure',site?:string)=>{
     if(demoMode){setAlerts(p=>p.map(a=>a.id===id?{...a,outcome}:a));return;}
     try{
-      await AX.post(`${url()}/alerts/${id}/outcome`,{outcome,by:await caregiverName()});
-      setAlerts(p=>p.map(a=>a.id===id?{...a,outcome}:a));
+      await AX.post(`${alertBase(site)}/alerts/${id}/outcome`,{outcome,by:await caregiverName()});
+      setAlerts(p=>p.map(a=>isAlert(a,id,site)?{...a,outcome}:a));
     }catch(e:any){
       Alert.alert('Could not save that','Check the connection and try again.');
       log('ERROR',`Could not record outcome for alert ${id}: ${e?.message??String(e)}`);
@@ -5216,6 +5302,46 @@ export default function App() {
     enterCloud({...cloud,siteId});
   };
   const cloudRef=useRef<CloudCfg|null>(null); cloudRef.current=cloud;   // SITE_SWITCH_FIX_V1
+  homeCfgRef.current=cloud;                                              // HOMES_V1
+  // HOMES_V1: the home on screen, its rooms, and every home this account has
+  const homeSites=cloud?homeSitesOf(cloud.sites,cloud.siteId):[];
+  const homeList=cloud?homesOf(cloud.sites):[];
+  const curHomeLabel=cloud&&homeSites[0]?homeLabel(homeSites.find(x=>x.id===cloud.siteId)||homeSites[0]):'';
+  // a home is opened on the room last viewed there, so switching homes and back lands where you were
+  const lastRoomRef=useRef<{[home:string]:string}>({});
+  useEffect(()=>{const c=cloud?.sites.find(x=>x.id===cloud?.siteId);if(c)lastRoomRef.current[homeKey(c.home)||'cam:'+c.id]=c.id;},[cloud?.siteId]);
+  const pickHome=()=>{
+    if(!cloud||homeList.length<2){setSwitcher(true);return;}
+    const opts=[...homeList.map(h=>(h.sites.some(x=>x.id===cloud.siteId)?'\u2713 ':'')+h.label+(h.sites.length>1?` (${h.sites.length} rooms)`:'')),'Homes and rooms','Cancel'];
+    ActionSheetIOS.showActionSheetWithOptions({options:opts,cancelButtonIndex:opts.length-1,title:'Choose a home'},i=>{
+      if(i===homeList.length){setSwitcher(true);return;}
+      const h=homeList[i];if(!h||h.sites.some(x=>x.id===cloud.siteId))return;
+      const back=lastRoomRef.current[h.key];
+      haptic('selection');crumb('home switch');switchSite(h.sites.some(x=>x.id===back)&&back?back:h.sites[0].id);});
+  };
+  // HOMES_V1: an owner with two or more rooms here makes sure every room knows the same people
+  const syncedHome=useRef('');
+  const syncHome=useCallback(async(force=false)=>{
+    const c=cloudRef.current;if(!c)return;
+    const mates=homeSitesOf(c.sites,c.siteId);if(mates.length<2)return;
+    const k=mates.map(x=>x.id).join(',');if(!force&&syncedHome.current===k)return;
+    syncedHome.current=k;
+    try{await AX.post(`${c.gateway}/auth/home/${c.siteId}/sync`,{},{timeout:90000});}catch(_e){}
+  },[]);
+  useEffect(()=>{if(cloud&&!demoMode)syncHome().then(()=>fetchPersons()).catch(()=>{});},[cloud?.siteId,cloud?.sites.length,demoMode]);
+  homeSyncRef.current=()=>{syncHome(true).then(()=>fetchPersons()).catch(()=>{});};
+  // HOMES_V1: where everyone in the home was last seen, across every room
+  type HomePerson={name:string;is_resident:boolean;last_seen_at:string|null;last_room:string|null;last_site_id:string|null};
+  const [homePeople,setHomePeople]=useState<HomePerson[]>([]);
+  const nHome=homeSites.length;
+  useEffect(()=>{
+    if(!cloud||nHome<2||demoMode||activeTab!=='today'){if(nHome<2)setHomePeople([]);return;}
+    let alive=true;const sid=cloud.siteId;
+    const load=()=>{if(kbOpenRef.current)return;AX.get(`${cloud.gateway}/auth/home/${sid}/people`,{timeout:10000})
+      .then(r=>{if(alive&&Array.isArray(r.data?.people))setHomePeople(r.data.people);}).catch(()=>{});};
+    load();const id=setInterval(load,30000);
+    return()=>{alive=false;clearInterval(id);};
+  },[cloud?.gateway,cloud?.siteId,nHome,demoMode,activeTab]);
   // OPEN_FROM_ALERT_V1: tapping a VIGIL notification opens that camera's Alerts, not wherever the app was
   const openFromAlert=useCallback(async()=>{
     try{
@@ -5359,31 +5485,37 @@ export default function App() {
       <View style={s.pageHead}>
         <Text style={{color:C.sub,fontSize:13,fontWeight:'600',letterSpacing:0.4,marginBottom:2}}>{new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'}).toUpperCase()}</Text>
         <Text style={s.pageTitle}>Today</Text>
-        {cloud&&cloud.sites.length>0&&board.length<2&&(()=>{   // CAMERA_SWITCHER_V1: which camera, and one tap to change it
+        {cloud&&cloud.sites.length>0&&(()=>{   // HOMES_V1: the home on screen, one tap to another home
           const cur=cloud.sites.find(x=>x.id===cloud.siteId)||cloud.sites[0];
-          const dot=cur.online===false?C.red:cur.online?C.green:C.sub;
+          const anyOff=homeSites.some(x=>x.online===false);
+          const dot=anyOff?C.red:homeSites.some(x=>x.online)?C.green:C.sub;
+          const many=homeList.length>1;
           return(
-            <TouchableOpacity onPress={()=>setSwitcher(true)} activeOpacity={0.7}
-              style={{flexDirection:'row',alignItems:'center',alignSelf:'flex-start',marginTop:14,paddingLeft:12,paddingRight:14,paddingVertical:9,
+            <TouchableOpacity onPress={pickHome} activeOpacity={0.7} accessibilityRole="button"
+              accessibilityLabel={many?`${curHomeLabel}. Choose another home`:`${curHomeLabel}. Homes and rooms`}
+              style={{flexDirection:'row',alignItems:'center',alignSelf:'flex-start',marginTop:14,paddingLeft:12,paddingRight:14,paddingVertical:9,minHeight:44,
                 borderRadius:22,backgroundColor:C.card,borderWidth:1,borderColor:C.border,gap:8,maxWidth:'100%'}}>
               <View style={{width:8,height:8,borderRadius:4,backgroundColor:dot}}/>
               <View style={{flexShrink:1}}>
-                <Text numberOfLines={1} style={{color:C.text,fontSize:15,fontWeight:'700'}}>{cur.name}</Text>
-                {!!cur.home&&cur.home!==cur.name&&<Text numberOfLines={1} style={{color:C.muted,fontSize:11,marginTop:1}}>{cur.home}</Text>}
+                <Text numberOfLines={1} style={{color:C.text,fontSize:15,fontWeight:'700'}}>{curHomeLabel}</Text>
+                {homeSites.length<2&&!!(cur.home||'').trim()&&cur.name!==curHomeLabel&&<Text numberOfLines={1} style={{color:C.muted,fontSize:11,marginTop:1}}>{cur.name}</Text>}
+                {homeSites.length>=2&&<Text numberOfLines={1} style={{color:C.muted,fontSize:11,marginTop:1}}>{homeSites.length} rooms</Text>}
               </View>
-              <Text style={{color:C.green,fontSize:13,fontWeight:'700',marginLeft:4}}>{cloud.sites.length>1?'Switch':'Cameras'}</Text>
+              <Text style={{color:C.green,fontSize:13,fontWeight:'700',marginLeft:4}}>{many?'Switch home':'Rooms'}</Text>
             </TouchableOpacity>);
         })()}
       </View>
-      {!!cloud&&board.length>=2&&(<>
+      {!!cloud&&homeSites.length>=2&&(()=>{   // ROOMS_V1 + HOMES_V1: every room of this home, and what needs attention
+        const rows=homeSites.map(x=>board.find(r=>r.id===x.id)||{...x,unseen:null,unseen_falls:null,person_present:null} as RoomRow);
+        return(<>
         <View style={[s.settGrp,{marginBottom:6}]}>
-          {board.map((r,i)=>{
+          {rows.map((r,i)=>{
             const cur=r.id===cloud.siteId; const falls=r.unseen_falls||0; const other=Math.max(0,(r.unseen||0)-falls);
             const col=falls>0||r.online===false?C.red:r.person_present?C.green:C.muted;
             const what=falls>0?'Possible fall, waiting for someone to check':r.online===false?'Camera offline':r.person_present?'Someone in view':r.person_present===false?'Quiet':'Checking';
             return(
-              <TouchableOpacity key={r.id} activeOpacity={0.7} onPress={()=>switchSite(r.id)} accessibilityRole="button" accessibilityLabel={`${r.name}. ${what}`}
-                style={{flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:16,paddingVertical:13,borderTopWidth:i?1:0,borderTopColor:C.hair,backgroundColor:cur?C.cardHi:'transparent'}}>
+              <TouchableOpacity key={r.id} activeOpacity={0.7} onPress={()=>{if(!cur){haptic('selection');switchSite(r.id);}}} accessibilityRole="button" accessibilityState={{selected:cur}} accessibilityLabel={`${r.name}. ${what}`}
+                style={{flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:16,paddingVertical:13,minHeight:44,borderTopWidth:i?1:0,borderTopColor:C.hair,backgroundColor:cur?C.cardHi:'transparent'}}>
                 <View style={{width:10,height:10,borderRadius:5,backgroundColor:col}}/>
                 <View style={{flex:1}}>
                   <Text numberOfLines={1} style={{color:C.text,fontSize:16,fontWeight:cur?'700':'600'}}>{r.name}</Text>
@@ -5394,10 +5526,10 @@ export default function App() {
               </TouchableOpacity>);
           })}
         </View>
-        <TouchableOpacity onPress={()=>setSwitcher(true)} style={{alignSelf:'flex-start',marginLeft:20,paddingVertical:8}}>
-          <Text style={{color:C.sub,fontSize:13}}>Manage cameras</Text></TouchableOpacity>
+        <TouchableOpacity onPress={()=>setSwitcher(true)} accessibilityRole="button" style={{alignSelf:'flex-start',marginLeft:20,paddingVertical:12}}>
+          <Text style={{color:C.sub,fontSize:13}}>Manage homes and rooms</Text></TouchableOpacity>
         <Text style={[s.secHeader,{marginTop:14}]}>{cloud.sites.find(x=>x.id===cloud.siteId)?.name||'This room'}</Text>
-      </>)}
+      </>);})()}
       {!!cloud&&!cloud.sites.length&&<AddCameraCard cfg={cloud} onAdded={(cfg,role)=>{enterCloud(cfg);   // ADD_THEN_SETUP_V1: a new camera goes straight to its box setup
         if((role||'owner')==='owner'&&!cfg.sites.find(x=>x.id===cfg.siteId)?.online)setTimeout(()=>setBoxAgain(true),400);}}/>}
 
@@ -5460,10 +5592,11 @@ export default function App() {
             <Text style={{color:C.text,fontSize:20,fontWeight:'700',letterSpacing:-0.3,marginTop:6}}>
               {(()=>{const pid=(a as any).person_id||(a as any).payload?.person_id;const rs=persons.filter(x=>x.is_resident);const nm=persons.find(x=>x.id===pid)?.name||(rs.length===1?rs[0].name:null)||residentName;return nm?`${nm} may have fallen`:'Someone may have fallen';})()}
             </Text>
+            {!!a.room&&<Text style={{color:C.text,fontSize:15,fontWeight:'600',marginTop:4}}>{a.room}</Text>}
             <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>
               Check on them, then confirm here so everyone knows it is handled.
             </Text>
-            <TouchableOpacity onPress={()=>acknowledgeAlert(a.id)}
+            <TouchableOpacity onPress={()=>acknowledgeAlert(a.id,a.site_id)}
               style={{backgroundColor:C.red,borderRadius:100,paddingVertical:13,
                       alignItems:'center',marginTop:12}}>
               <Text style={{color:'#fff',fontWeight:'700',fontSize:15}}>
@@ -5574,6 +5707,29 @@ export default function App() {
         people={persons} onClose={()=>setWhoToday(null)}
         onDone={(p)=>{setWhoToday(null);setTimeout(()=>fetchPersons(),3500);
           haptic('success');toast(`Saved: ${p.name}`,{detail:'For the best recognition, run Introduce everyone for them.'});}}/>}
+      {/* HOMES_V1: everyone in the home and the room they were last in; a tap opens that room */}
+      {homeSites.length>=2&&homePeople.length>0&&!demoMode&&(<>
+        <Text style={s.secHeader}>Where everyone is</Text>
+        <View style={[s.settGrp,{marginBottom:6}]}>
+          {homePeople.map((hp,i)=>{
+            const local=namedPeople.find(x=>(x.name||'').toLowerCase()===hp.name.toLowerCase());
+            const seen=hp.last_seen_at&&hp.last_room?`${hp.last_room}, ${timeAgo(hp.last_seen_at)}`:'Not seen yet';
+            const canOpen=!!hp.last_site_id&&hp.last_site_id!==cloud?.siteId;
+            return(
+              <TouchableOpacity key={hp.name} disabled={!canOpen} activeOpacity={0.7} accessibilityRole="button" accessibilityLabel={`${hp.name}. Last seen ${seen}`}
+                onPress={()=>{if(hp.last_site_id){haptic('selection');switchSite(hp.last_site_id);}}}
+                style={{flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:16,paddingVertical:11,minHeight:44,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
+                {local?<PersonAvatar personId={local.id} name={local.name} serverUrl={urlRef.current} size={32} isResident={!!local.is_resident}/>
+                  :<View style={{width:32,height:32,borderRadius:16,backgroundColor:C.fill,alignItems:'center',justifyContent:'center'}}><Text style={{color:C.text,fontWeight:'700'}}>{hp.name.charAt(0).toUpperCase()}</Text></View>}
+                <View style={{flex:1}}>
+                  <Text numberOfLines={1} style={{color:C.text,fontSize:16,fontWeight:'600'}}>{hp.name}</Text>
+                  <Text numberOfLines={1} style={{color:C.sub,fontSize:13,marginTop:2}}>{seen}</Text>
+                </View>
+                {canOpen&&<Glyph name="chevron" color={C.muted} size={16}/>}
+              </TouchableOpacity>);
+          })}
+        </View>
+      </>)}
       {/* HOME_PEOPLE_V1: pick whose day to show. The resident is the default. */}
       {namedPeople.length>1&&!demoMode&&(
         <>
@@ -5869,9 +6025,13 @@ export default function App() {
               [{text:'Cancel',style:'cancel',onPress:()=>res(false)},{text:'Clear all',style:'destructive',onPress:()=>res(true)}],
               {cancelable:true,onDismiss:()=>res(false)}))))return;
             const before=alerts;setAlerts([]);crumb('alerts clear all');
-            try{const r=await AX.post(`${url()}/alerts/clear`,{});const batch=r.data?.batch;haptic('success');fetchAlerts();
+            // HOMES_V1: every room's alerts in this list are cleared on their own camera, and Undo puts them all back
+            const rooms=Array.from(new Set(before.map(a=>a.site_id||''))) as string[];
+            try{const done=await Promise.all(rooms.map(async sid=>{const r=await AX.post(`${alertBase(sid||undefined)}/alerts/clear`,{});return{sid,batch:r.data?.batch};}));
+              haptic('success');fetchAlerts();
+              const undoable=done.filter(d=>d.batch);
               toast(`${before.length} ${before.length===1?'alert':'alerts'} cleared`,{detail:'VIGIL still counts them in its numbers.',
-                undo:batch?async()=>{try{await AX.post(`${url()}/alerts/unclear`,{batch});}catch(_e){}fetchAlerts();}:undefined});}
+                undo:undoable.length?async()=>{await Promise.all(undoable.map(d=>AX.post(`${alertBase(d.sid||undefined)}/alerts/unclear`,{batch:d.batch}).catch(()=>{})));fetchAlerts();}:undefined});}
             catch(e:any){setAlerts(before);haptic('error');toast('Could not clear',{detail:e?.response?.status===404?'This camera needs the latest VIGIL update first.':'Check the internet and try again.'});}}}>
           <Text style={{color:C.blue,fontSize:15}}>Clear all</Text></TouchableOpacity>}
         {(()=>{   // OUTCOME_V1: how fall alerts turned out, from what caregivers recorded
@@ -5907,16 +6067,16 @@ export default function App() {
           : a.alert_type==='absence_pattern'  ? 'ABSENCE ALERT'
           : a.alert_type==='missed_fall'      ? 'FALL VIGIL MISSED'
           : 'HEALTH SIGNAL';
-        const isExp=expandedAlert===a.id;
+        const isExp=expandedAlert===(a.key||a.id);
         return(
-          <View key={a.id} style={{marginHorizontal:16,marginBottom:10,backgroundColor:C.card,borderRadius:20,padding:16,borderWidth:1,borderColor:!a.seen&&a.alert_type==='fall'?C.red+'66':C.border,opacity:a.seen?0.82:1}}>
+          <View key={a.key||a.id} style={{marginHorizontal:16,marginBottom:10,backgroundColor:C.card,borderRadius:20,padding:16,borderWidth:1,borderColor:!a.seen&&a.alert_type==='fall'?C.red+'66':C.border,opacity:a.seen?0.82:1}}>
             {/* REDESIGN_V1: title + time on one line, plain text, real buttons */}
             <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
               <View style={{width:10,height:10,borderRadius:6,backgroundColor:color}}/>
               <Text style={{color:C.text,fontSize:16,fontWeight:'700',flex:1}} numberOfLines={1}>
                 {badge.charAt(0)+badge.slice(1).toLowerCase()}
               </Text>
-              <Text style={{color:C.muted,fontSize:12}}>{timeAgo(a.detected_at)}</Text>
+              <Text style={{color:C.muted,fontSize:12,flexShrink:1}} numberOfLines={1}>{a.room?`${a.room}, `:''}{timeAgo(a.detected_at)}</Text>
             </View>
             {(()=>{
               const subj=namedPeople.find(p=>p.name===a.payload?.resident_name)??residentPerson;
@@ -5933,7 +6093,7 @@ export default function App() {
             {(a.alert_type==='fall'||!a.seen)&&(
               <View style={{flexDirection:'row',gap:8,marginTop:14}}>
                 {!a.seen&&(
-                  <TouchableOpacity onPress={()=>acknowledgeAlert(a.id)}
+                  <TouchableOpacity onPress={()=>acknowledgeAlert(a.id,a.site_id)}
                     style={{flex:1,backgroundColor:a.alert_type==='fall'?C.red:C.fill,borderRadius:100,paddingVertical:11,alignItems:'center'}}>
                     <Text style={{color:a.alert_type==='fall'?'#fff':C.text,fontSize:14,fontWeight:'700'}}>{a.alert_type==='fall'?'I am checking on them':'Mark as seen'}</Text>
                   </TouchableOpacity>
@@ -5942,7 +6102,7 @@ export default function App() {
                   <TouchableOpacity onPress={async()=>{
                     if(demoMode){setReplayMsg(null);setReplayFrames(demoReplay());return;}
                     try{
-                      const r=await AX.get(`${url()}/alerts/${a.id}/replay`,{timeout:8000});
+                      const r=await AX.get(`${alertBase(a.site_id)}/alerts/${a.id}/replay`,{timeout:8000});
                       if(r.data?.available&&Array.isArray(r.data.frames)&&r.data.frames.length>1){setReplayMsg(null);setReplayFrames(r.data.frames);}
                       else{setReplayFrames([]);setReplayMsg('No replay was saved for this fall. Replays are kept for falls detected after this feature was added.');}
                     }catch(_e){setReplayFrames([]);setReplayMsg('Could not load the replay. Check the connection to the monitoring unit.');}
@@ -5957,7 +6117,7 @@ export default function App() {
                 <Text style={{color:C.text,fontSize:14,fontWeight:'600'}}>Was this a fall?</Text>
                 <View style={{flexDirection:'row',gap:8,marginTop:10}}>
                   {([['real','Yes'],['false_alarm','No, false alarm'],['unsure','Not sure']] as const).map(([k,l])=>(
-                    <TouchableOpacity key={k} onPress={()=>setOutcome(a.id,k)} style={{flex:k==='false_alarm'?1.6:1,borderRadius:100,paddingVertical:10,alignItems:'center',borderWidth:1,borderColor:C.border}}>
+                    <TouchableOpacity key={k} onPress={()=>setOutcome(a.id,k,a.site_id)} style={{flex:k==='false_alarm'?1.6:1,borderRadius:100,paddingVertical:10,alignItems:'center',borderWidth:1,borderColor:C.border}}>
                       <Text style={{color:C.text,fontSize:13,fontWeight:'600'}}>{l}</Text></TouchableOpacity>))}
                 </View>
               </View>)}
@@ -5967,7 +6127,7 @@ export default function App() {
                   :!!a.outcome?`${a.outcome==='real'?'Confirmed fall':a.outcome==='false_alarm'?'False alarm':'Not sure'}${(a as any).acknowledged_by?`, checked by ${(a as any).acknowledged_by}`:''}`
                   :!!a.seen&&!!(a as any).acknowledged_by?`Handled by ${(a as any).acknowledged_by}`:!!a.seen?'Seen':new Date(a.detected_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
               </Text>
-              <TouchableOpacity onPress={()=>setExpandedAlert(isExp?null:a.id)} hitSlop={{top:10,bottom:10,left:10,right:10}}>
+              <TouchableOpacity onPress={()=>setExpandedAlert(isExp?null:(a.key||a.id))} hitSlop={{top:10,bottom:10,left:10,right:10}}>
                 <Text style={{color:C.muted,fontSize:12}}>{isExp?'Hide details':'Details'}</Text>
               </TouchableOpacity>
             </View>
@@ -6426,15 +6586,29 @@ export default function App() {
       <Modal visible={switcher} animationType="slide" presentationStyle="pageSheet" onRequestClose={()=>setSwitcher(false)}>
         <View style={{flex:1,backgroundColor:C.card}}>
           <View style={{flex:1,paddingBottom:34}}>
-            <SheetBar onClose={()=>setSwitcher(false)} closeLabel="Done" title="Cameras"/>
+            <SheetBar onClose={()=>setSwitcher(false)} closeLabel="Done" title="Homes and rooms"/>
             <ScrollView style={{flex:1}}>
-              {cloud&&(()=>{
-                const groups:Record<string,CloudSite[]>={};
-                cloud.sites.forEach(x=>{const k=x.home||'';(groups[k]=groups[k]||[]).push(x);});
-                return Object.keys(groups).sort().map(h=>(
-                  <View key={h||'_'}>
-                    {!!h&&<Text style={{color:C.muted,fontSize:12,fontWeight:'700',letterSpacing:0.8,paddingHorizontal:20,marginTop:14,marginBottom:4}}>{h.toUpperCase()}</Text>}
-                    {groups[h].map(x=>{const on=x.id===cloud.siteId;return(
+              {cloud&&homeList.map(hm=>{   // HOMES_V1: each home, its rooms, and renaming the home in one place
+                const named=!!(hm.sites[0].home||'').trim();
+                return(
+                  <View key={hm.key}>
+                    <View style={{flexDirection:'row',alignItems:'center',paddingHorizontal:20,marginTop:18,marginBottom:4}}>
+                      <Text numberOfLines={1} style={{color:C.text,fontSize:20,fontWeight:'700',flex:1}}>{hm.label}</Text>
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel={named?`Rename ${hm.label}`:`Name the home for ${hm.label}`} hitSlop={{top:10,bottom:10,left:10,right:10}} style={{minHeight:44,justifyContent:'center',paddingLeft:12}}
+                        onPress={()=>Alert.prompt(named?'Rename this home':'Name this home',named?'Every room in it changes.':'For example, Lals Home. Cameras with the same home share people and alerts.',[
+                          {text:'Cancel',style:'cancel'},
+                          {text:'Save',onPress:async(v?:string)=>{const to=(v||'').trim();if(!to)return;
+                            try{const r=named
+                                ?await AX.post(`${cloud.gateway}/auth/home/${hm.sites[0].id}/rename`,{to},{timeout:15000})
+                                :await AX.post(`${cloud.gateway}/auth/site/${hm.sites[0].id}/settings`,{home:to},{timeout:15000});
+                              const sites:CloudSite[]=r.data?.sites||cloud.sites;const c2={...cloud,sites};setCloud(c2);
+                              AsyncStorage.setItem(SK_CLOUD,JSON.stringify(c2)).catch(()=>{});haptic('success');toast(named?'Home renamed':'Home named');}
+                            catch(e:any){toast('Could not save',{detail:e?.response?.data?.reason||'Only the owner can change this. Check the internet and try again.'});}}}],
+                          'plain-text',named?hm.label:'')}>
+                        <Text style={{color:C.blue,fontSize:15}}>{named?'Rename':'Name home'}</Text></TouchableOpacity>
+                    </View>
+                    {hm.sites.length>1&&<Text style={{color:C.muted,fontSize:12,paddingHorizontal:20,marginBottom:4}}>{hm.sites.length} rooms share the same people and one list of alerts</Text>}
+                    {hm.sites.map(x=>{const on=x.id===cloud.siteId;return(
                       <TouchableOpacity key={x.id} onPress={()=>{setSwitcher(false);if(!on){haptic('selection');crumb('camera switch');switchSite(x.id);}}} accessibilityState={{selected:on}}
                         style={{flexDirection:'row',alignItems:'center',paddingHorizontal:20,paddingVertical:14,backgroundColor:on?C.green+'14':'transparent'}}>
                         <View style={{width:10,height:10,borderRadius:6,marginRight:14,backgroundColor:x.online===false?C.red:x.online?C.green:C.sub}}/>
@@ -6444,11 +6618,11 @@ export default function App() {
                         </View>
                         {on&&<Text style={{color:C.green,fontSize:14,fontWeight:'700'}}>Viewing</Text>}
                       </TouchableOpacity>);})}
-                  </View>));
-              })()}
+                  </View>);
+              })}
             </ScrollView>
             <TouchableOpacity onPress={()=>{setSwitcher(false);setActiveTab('settings' as MainTab);setSettingsTab('server');}} style={{paddingHorizontal:20,paddingTop:16}}>
-              <Text style={{color:C.blue,fontSize:16,fontWeight:'600'}}>Rename cameras, add a camera</Text>
+              <Text style={{color:C.blue,fontSize:16,fontWeight:'600'}}>Rename rooms, move a camera to another home, add a camera</Text>
             </TouchableOpacity>
           </View>
         </View>

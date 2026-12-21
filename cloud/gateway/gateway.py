@@ -104,6 +104,11 @@ def init_db():
         site_id TEXT PRIMARY KEY, name TEXT, home TEXT);
     CREATE TABLE IF NOT EXISTS site_prefs (
         site_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (site_id, key));
+    CREATE TABLE IF NOT EXISTS home_links (
+        site_id TEXT NOT NULL, person_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT,
+        PRIMARY KEY (site_id, person_id));
+    CREATE TABLE IF NOT EXISTS home_gone (
+        key TEXT NOT NULL, site_id TEXT NOT NULL, PRIMARY KEY (key, site_id));
     """)
     cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
     for col, typ in (("phone", "TEXT"), ("email_alerts", "INTEGER DEFAULT 1")):   # ACCOUNTS_V1
@@ -777,8 +782,60 @@ def site_settings(site_id):
             audit("consent_recorded", site_id=site_id)
     if "name" in body or "home" in body:
         audit("rename", site_id=site_id)
+    if "home" in body and home and os.environ.get("VIGIL_WATCHDOG", "1") == "1":
+        # HOMES_V1: a camera put into a home learns its people now, not at the next pass
+        grp = _home_groups().get(site_id, [site_id])
+        threading.Thread(target=lambda: _sync_home(grp), daemon=True).start()
     return jsonify({"status": "ok", "site": public_site(sites()[site_id]),
                     "sites": [public_site(x) for x in user_sites(g.user_id, g.is_admin)]})
+
+
+_COPY_KEYS = ("is_resident", "height_cm", "birth_year", "sex", "weight_kg", "emergency_name", "emergency_phone",
+              "relationship")
+
+
+def _copy_person(p, b):
+    """COPY_PEOPLE_V1 / HOMES_V1: add one person (who they are, details, photo, consent) to camera b.
+    Returns (200, new person id), (409, None) when someone of that name is already there, or (code, why)."""
+    name = (p.get("name") or "").strip()
+    body = {k: p.get(k) for k in _COPY_KEYS if p.get(k) is not None}
+    body["name"] = name
+    ph = p.get("photo_b64")
+    if ph and len(ph) <= 200 * 1024:
+        body["photo_b64"] = ph
+    try:
+        url_new = "%s/persons/new" % b["internal_url"].rstrip("/")
+        hdr = {"X-VIGIL-Key": b["api_key"]}
+        r = requests.post(url_new, json=body, headers=hdr, timeout=20)
+        if r.status_code == 400:
+            # COPY_PEOPLE_V2: one detail the new camera will not take (an old phone format, a height
+            # outside its range) used to drop the whole person without saying so. Copy who they
+            # are and their photo; the details can be added there.
+            minimal = {k: body[k] for k in ("name", "is_resident", "photo_b64") if k in body}
+            r = requests.post(url_new, json=minimal, headers=hdr, timeout=20)
+    except Exception as e:
+        return 0, "the camera did not answer (%s)" % type(e).__name__
+    if r.status_code == 409:
+        return 409, None
+    if r.status_code != 200:
+        try:
+            why = r.json().get("reason") or "error %d" % r.status_code
+        except Exception:
+            why = "error %d" % r.status_code
+        return r.status_code, why
+    pid = None
+    try:
+        pid = r.json().get("person_id")
+    except Exception:
+        pass
+    if pid and p.get("consent_at"):
+        try:
+            requests.post("%s/persons/%s/consent" % (b["internal_url"].rstrip("/"), pid),
+                          json={"given": True, "by": p.get("consent_by") or "copied"},
+                          headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
+        except Exception:
+            pass
+    return 200, pid
 
 
 @app.route("/auth/site/<site_id>/copy-people", methods=["POST"])
@@ -801,49 +858,272 @@ def copy_people(site_id):
     except Exception:
         return jsonify({"status": "error", "reason": "the other camera's server is not responding"}), 502
     added, skipped, failed = [], [], []
-    keys = ("is_resident", "height_cm", "birth_year", "sex", "weight_kg", "emergency_name", "emergency_phone", "relationship")
     for p in people if isinstance(people, list) else []:
         name = (p.get("name") or "").strip()
         if not name:
             continue                                         # unnamed visitors stay where they were seen
         if only and name.lower() not in only:
             continue
-        body = {k: p.get(k) for k in keys if p.get(k) is not None}
-        body["name"] = name
-        ph = p.get("photo_b64")
-        if ph and len(ph) <= 200 * 1024:
-            body["photo_b64"] = ph
-        try:
-            url_new = "%s/persons/new" % b["internal_url"].rstrip("/")
-            hdr = {"X-VIGIL-Key": b["api_key"]}
-            r = requests.post(url_new, json=body, headers=hdr, timeout=20)
-            if r.status_code == 400:
-                # COPY_PEOPLE_V2: one detail the new camera will not take (an old phone format, a height
-                # outside its range) used to drop the whole person without saying so. Copy who they
-                # are and their photo; the details can be added there.
-                minimal = {k: body[k] for k in ("name", "is_resident", "photo_b64") if k in body}
-                r = requests.post(url_new, json=minimal, headers=hdr, timeout=20)
-            if r.status_code == 200:
-                added.append(name)
-            elif r.status_code == 409:
-                skipped.append(name)
-            else:
-                try:
-                    why = r.json().get("reason") or "error %d" % r.status_code
-                except Exception:
-                    why = "error %d" % r.status_code
-                failed.append({"name": name, "reason": why})
-            if r.status_code == 200 and p.get("consent_at"):
-                try:
-                    requests.post("%s/persons/%s/consent" % (b["internal_url"].rstrip("/"), r.json()["person_id"]),
-                                  json={"given": True, "by": p.get("consent_by") or "copied"},
-                                  headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
-                except Exception:
-                    pass
-        except Exception as e:
-            failed.append({"name": name, "reason": "the camera did not answer (%s)" % type(e).__name__})
+        code, info = _copy_person(p, b)
+        if code == 200:
+            added.append(name)
+        elif code == 409:
+            skipped.append(name)
+        else:
+            failed.append({"name": name, "reason": info})
     audit("copy people from %s" % src, site_id=site_id)
     return jsonify({"status": "ok", "added": added, "already_there": skipped, "failed": failed})
+
+
+# HOMES_V1: cameras in one home are one home. A home is the cameras that share a home name and an
+# owner (two families who both say "Home" are never joined). Everyone named on any camera in a home
+# is added to every camera in it, a rename follows, and someone removed from one room on purpose is
+# not put back. Alerts and people come back as one list for the home, each saying which room.
+_HOME_LOCK = threading.Lock()
+
+
+def _home_name(sid, _names=None, _sites=None):
+    nm = (_names if _names is not None else _site_names()).get(sid, (None, None))
+    s = (_sites if _sites is not None else sites()).get(sid, {})
+    return (nm[1] if nm[1] is not None else s.get("home", "")) or ""
+
+
+def _room_name(sid, _names=None, _sites=None):
+    nm = (_names if _names is not None else _site_names()).get(sid, (None, None))
+    s = (_sites if _sites is not None else sites()).get(sid, {})
+    return nm[0] or s.get("name") or sid
+
+
+def _home_groups():
+    """{site_id: sorted site ids of its home}. A camera with no home name is a home of its own."""
+    all_s, names = sites(), _site_names()
+    key = {sid: " ".join(_home_name(sid, names, all_s).lower().split()) for sid in all_s}
+    c = sqlite3.connect(DB_PATH, timeout=10)
+    owners = {}
+    for uid, sid in c.execute("SELECT user_id, site_id FROM grants WHERE role='owner'"):
+        owners.setdefault(sid, set()).add(uid)
+    c.close()
+    parent = {sid: sid for sid in all_s}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    first = {}
+    for sid in sorted(all_s):
+        if not key[sid]:
+            continue
+        for who in (owners.get(sid) or {None}):
+            k = (who, key[sid])
+            if k in first:
+                parent[find(sid)] = find(first[k])
+            else:
+                first[k] = sid
+    out = {}
+    for sid in all_s:
+        out.setdefault(find(sid), []).append(sid)
+    return {sid: sorted(out[find(sid)]) for sid in all_s}
+
+
+def _my_home(site_id):
+    """The cameras of site_id's home that the signed-in person was given (admins: all of them)."""
+    grp = _home_groups().get(site_id, [site_id])
+    return [x for x in grp if g.is_admin or _role(x)]
+
+
+def _ask_sites(ids, path, timeout=8):
+    """{site_id: json or None} for several cameras at once."""
+    all_s, out = sites(), {}
+
+    def one(sid):
+        s_ = all_s.get(sid)
+        try:
+            r = requests.get(s_["internal_url"].rstrip("/") + path, headers={"X-VIGIL-Key": s_["api_key"]},
+                             timeout=timeout)
+            out[sid] = r.json() if r.ok else None
+        except Exception:
+            out[sid] = None
+    ts = [threading.Thread(target=one, args=(sid,), daemon=True) for sid in ids if sid in all_s]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout + 2)
+    return {sid: out.get(sid) for sid in ids}
+
+
+def _sync_home(ids):
+    """Make every answering camera in one home know the same named people. Returns rooms skipped."""
+    if len(ids) < 2:
+        return []
+    all_s, names = sites(), _site_names()
+    got = _ask_sites(ids, "/persons", timeout=20)
+    live = [sid for sid in ids if isinstance(got.get(sid), list)]
+    skipped = [_room_name(sid, names, all_s) for sid in ids if sid not in live]
+    with _HOME_LOCK:
+        c = sqlite3.connect(DB_PATH, timeout=10)
+        link = {(r[0], r[1]): [r[2], r[3]] for r in c.execute(
+            "SELECT site_id, person_id, key, name FROM home_links WHERE site_id IN (%s)" % ",".join("?" * len(ids)), ids)}
+        people = {sid: {str(p["id"]): p for p in got[sid] if (p.get("name") or "").strip()} for sid in live}
+
+        def nm(p):
+            return (p.get("name") or "").strip()
+        # 1. a name changed on one camera since the last pass follows to the others
+        for sid in live:
+            for pid, p in people[sid].items():
+                lk = link.get((sid, pid))
+                if not lk or lk[1] == nm(p):
+                    continue
+                old, new = lk[1], nm(p)
+                for (osid, opid), olk in link.items():
+                    if olk[0] != lk[0] or (osid, opid) == (sid, pid) or osid not in people:
+                        continue
+                    op = people[osid].get(opid)
+                    if op and nm(op) == old:
+                        s_ = all_s[osid]
+                        try:
+                            r = requests.post("%s/persons/%s/identify" % (s_["internal_url"].rstrip("/"), opid),
+                                              json={"name": new, "is_resident": bool(op.get("is_resident"))},
+                                              headers={"X-VIGIL-Key": s_["api_key"]}, timeout=20)
+                            if r.status_code == 200:
+                                op["name"] = new
+                                olk[1] = new
+                        except Exception:
+                            pass
+                lk[1] = new
+        # 2. someone removed from a camera that answered stays removed there
+        for (sid, pid), lk in list(link.items()):
+            if sid in people and pid not in people[sid]:
+                c.execute("INSERT OR IGNORE INTO home_gone (key, site_id) VALUES (?,?)", (lk[0], sid))
+                c.execute("DELETE FROM home_links WHERE site_id=? AND person_id=?", (sid, pid))
+                del link[(sid, pid)]
+        # 3. everyone named gets one home-wide key (the same name on two cameras is the same person)
+        for sid in live:
+            for pid, p in people[sid].items():
+                if (sid, pid) in link:
+                    continue
+                k = next((lk[0] for (osid, opid), lk in link.items()
+                          if lk[1].lower() == nm(p).lower() and osid in ids), None) or secrets.token_hex(8)
+                link[(sid, pid)] = [k, nm(p)]
+        # 4. each camera that is missing someone gets them, photo and all
+        gone = {(r[0], r[1]) for r in c.execute("SELECT key, site_id FROM home_gone")}
+        members = {}
+        for (sid, pid), lk in link.items():
+            members.setdefault(lk[0], []).append((sid, pid))
+        for k, ms in members.items():
+            have = {sid for sid, _ in ms}
+            src = [people[sid][pid] for sid, pid in ms if sid in people and pid in people[sid]]
+            if not src:
+                continue
+            src.sort(key=lambda p: (not p.get("photo_b64"), -len(str(p.get("last_seen_at") or ""))))
+            for t in live:
+                if t in have or (k, t) in gone:
+                    continue
+                if any(nm(q).lower() == nm(src[0]).lower() for q in people[t].values()):
+                    continue
+                code, pid = _copy_person(src[0], all_s[t])
+                if code == 200 and pid:
+                    link[(t, str(pid))] = [k, nm(src[0])]
+                    people[t][str(pid)] = dict(src[0], id=pid)
+        for (sid, pid), lk in link.items():
+            c.execute("INSERT OR REPLACE INTO home_links (site_id, person_id, key, name) VALUES (?,?,?,?)",
+                      (sid, pid, lk[0], lk[1]))
+        c.commit()
+        c.close()
+    return skipped
+
+
+def sync_all_homes():
+    done = set()
+    for sid, grp in _home_groups().items():
+        if len(grp) > 1 and tuple(grp) not in done:
+            done.add(tuple(grp))
+            try:
+                _sync_home(grp)
+            except Exception as e:
+                print("[HOMES] sync %s failed: %s" % (",".join(grp), e), flush=True)
+
+
+def home_sync_loop():
+    while True:
+        time.sleep(300)
+        sync_all_homes()
+
+
+@app.route("/auth/home/<site_id>/sync", methods=["POST"])
+@require_user
+def home_sync(site_id):
+    if not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can do this"}), 403
+    grp = [x for x in _home_groups().get(site_id, [site_id]) if g.is_admin or _role(x) == "owner"]
+    skipped = _sync_home(grp)
+    audit("home sync", site_id=site_id)
+    return jsonify({"status": "ok", "rooms": len(grp), "skipped": skipped})
+
+
+@app.route("/auth/home/<site_id>/alerts")
+@require_user
+def home_alerts(site_id):
+    if not (_role(site_id) or g.is_admin):
+        return jsonify({"status": "error", "reason": "not your camera"}), 403
+    ids, names, all_s = _my_home(site_id), _site_names(), sites()
+    got = _ask_sites(ids, "/alerts/all")
+    out = []
+    for sid in ids:
+        for a in got.get(sid) or []:
+            if isinstance(a, dict):
+                out.append(dict(a, site_id=sid, room=_room_name(sid, names, all_s), key="%s:%s" % (sid, a.get("id"))))
+    out.sort(key=lambda a: str(a.get("detected_at") or ""), reverse=True)
+    rooms = [{"id": sid, "name": _room_name(sid, names, all_s), "online": _STATUS.get(sid, {}).get("online"),
+              "ok": isinstance(got.get(sid), list)} for sid in ids]
+    return jsonify({"status": "ok", "home": _home_name(site_id, names, all_s), "rooms": rooms, "alerts": out})
+
+
+@app.route("/auth/home/<site_id>/people")
+@require_user
+def home_people(site_id):
+    if not (_role(site_id) or g.is_admin):
+        return jsonify({"status": "error", "reason": "not your camera"}), 403
+    ids, names, all_s = _my_home(site_id), _site_names(), sites()
+    got = _ask_sites(ids, "/persons")
+    merged, visitors = {}, []
+    for sid in ids:
+        room, unnamed = _room_name(sid, names, all_s), 0
+        for p in got.get(sid) or []:
+            name = (p.get("name") or "").strip()
+            if not name:
+                unnamed += 1
+                continue
+            m = merged.setdefault(name.lower(), {"name": name, "is_resident": False, "last_seen_at": None,
+                                                 "last_room": None, "last_site_id": None, "rooms": []})
+            seen = p.get("last_seen_at")
+            m["is_resident"] = m["is_resident"] or bool(p.get("is_resident"))
+            m["rooms"].append({"site_id": sid, "room": room, "person_id": p.get("id"), "last_seen_at": seen,
+                               "away": bool(p.get("away"))})
+            if seen and str(seen) > str(m["last_seen_at"] or ""):
+                m["last_seen_at"], m["last_room"], m["last_site_id"] = seen, room, sid
+        if unnamed:
+            visitors.append({"site_id": sid, "room": room, "count": unnamed})
+    people = sorted(merged.values(), key=lambda m: (not m["is_resident"], m["name"].lower()))
+    return jsonify({"status": "ok", "home": _home_name(site_id, names, all_s), "people": people, "visitors": visitors})
+
+
+@app.route("/auth/home/<site_id>/rename", methods=["POST"])
+@require_user
+def home_rename(site_id):
+    if not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can change this"}), 403
+    to = str((request.get_json(silent=True) or {}).get("to") or "").strip()[:40]
+    if not to:
+        return jsonify({"status": "error", "reason": "type a name for the home"}), 400
+    names = _site_names()
+    for sid in _home_groups().get(site_id, [site_id]):
+        if g.is_admin or _role(sid) == "owner":
+            db().execute("INSERT OR REPLACE INTO site_names (site_id, name, home) VALUES (?,?,?)",
+                         (sid, names.get(sid, (None, None))[0], to))
+    db().commit()
+    audit("home rename", site_id=site_id)
+    return jsonify({"status": "ok", "sites": [public_site(x) for x in user_sites(g.user_id, g.is_admin)]})
 
 
 @app.route("/auth/site/<site_id>/relay")
@@ -1180,6 +1460,8 @@ def internal_push(site_id):
     body = request.get_json(silent=True) or {}
     title = str(body.get("title") or "VIGIL")[:120]
     msg = str(body.get("message") or "")[:400]
+    room, home = _room_name(site_id), _home_name(site_id)                   # HOMES_V1: which room, which home
+    msg = ("%s (%s%s)" % (msg, room, ", " + home if home and home.lower() != room.lower() else "")).strip()
     n = send_apns(_site_user_ids(site_id), title, msg, site_id=site_id, kind=str(body.get("kind") or "alert")[:20],
                   urgent=body.get("priority") in ("urgent", "high"))
     return jsonify({"status": "ok", "phones": n})
@@ -1243,9 +1525,10 @@ def _alert_email_once():
             if kind == "fall" and "floor" in str(payload).lower():
                 title, text = "Person on the floor", "Someone has been on the floor for over a minute. Please check on them now."
             when = str(a.get("detected_at") or "")[:16].replace("T", " ")
-            _email_site(s, "VIGIL: %s (%s)" % (title, s.get("name", s["id"])),
-                        "%s\n\nCamera: %s\nTime: %s (camera's local time)\n\nOpen the VIGIL app to see details "
-                        "and the stick-figure replay.\n\n- VIGIL" % (text, s.get("name", s["id"]), when))
+            where = _room_name(s["id"]) + (", " + _home_name(s["id"]) if _home_name(s["id"]) else "")   # HOMES_V1
+            _email_site(s, "VIGIL: %s (%s)" % (title, where),
+                        "%s\n\nRoom: %s\nTime: %s (camera's local time)\n\nOpen the VIGIL app to see details "
+                        "and the stick-figure replay.\n\n- VIGIL" % (text, where, when))
         c.execute("INSERT OR REPLACE INTO site_state VALUES (?,?)", (s["id"], top))
         c.commit()
     c.close()
@@ -1722,6 +2005,7 @@ init_db()
 if os.environ.get("VIGIL_WATCHDOG", "1") == "1":
     threading.Thread(target=watchdog_loop, daemon=True, name="watchdog").start()
     threading.Thread(target=alert_email_loop, daemon=True, name="alert-email").start()
+    threading.Thread(target=home_sync_loop, daemon=True, name="home-sync").start()      # HOMES_V1
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8080, threaded=True)

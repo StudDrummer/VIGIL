@@ -24,6 +24,15 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 - Repo guardrails: CLAUDE.md, DESIGN.md, docs/PILOT.md, docs/TRIAGE_AGENT.md, .claude/agents/
   (debugger, reviewer), CI on every push (.github/workflows/ci.yml), tools/check_secrets.sh.
 
+- Homes (HOMES_V1, on main, not shipped): cameras sharing a home name and an owner are one home.
+  Gateway: /auth/home/<site>/sync (people shared across every camera; renames follow; a person removed
+  from one room is not put back; runs every 5 min and when a camera joins a home), /auth/home/<site>/alerts
+  (one list, each alert with its room), /auth/home/<site>/people (where everyone was last seen),
+  /auth/home/<site>/rename; pushes and alert emails say "(room, home)". App: setup starts with "Where is
+  this camera?" (home + room), Today shows the home with its rooms and "Where everyone is", Alerts is
+  home-wide and each alert is answered on its own camera, the Homes and rooms sheet renames homes, and a
+  home picker appears only with two or more homes. tests/test_homes.py.
+
 ## Decisions
 - Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
 - Native navigation (react-native-screens native stack and tabs) is a separate branch after the labs:
@@ -44,7 +53,9 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 1. Owner: build 18 on the Mac (files in place, verified by md5), TestFlight, then the phone checks.
 2. Owner: `vigilctl triage-token` on the cloud server; give the key to the scheduled triage task.
 3. Labs this weekend; send the tarballs and scores.
-4. After the labs: native navigation branch; cross-camera combined person metrics.
+4. After the labs: native navigation branch; cross-camera combined person metrics; share each person's
+   learned face embeddings between cameras of one home (today only the enrolment photo is copied).
+5. Owner: "ship it" for HOMES_V1 (gateway on stable), then build 19 with the app side.
 
 ## What failed before (do not repeat)
 - Copies to the Mac that did not land: always verify md5 or grep before the owner builds.
