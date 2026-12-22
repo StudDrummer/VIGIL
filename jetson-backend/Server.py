@@ -1530,8 +1530,10 @@ def person_consent(person_id):
     if data.get("given") is False:
         conn.execute("UPDATE persons SET consent_at=NULL, consent_by=NULL WHERE id=?", (person_id,))
     else:
-        conn.execute("UPDATE persons SET consent_at=datetime('now'), consent_by=? WHERE id=?",
-                     ((data.get("by") or "")[:80], person_id))
+        at = str(data.get("at") or "")                    # HOME_SYNC_V2: the day they agreed, not the day it was copied
+        at = at[:19] if _af_parse(at) else None
+        conn.execute("UPDATE persons SET consent_at=COALESCE(?, datetime('now')), consent_by=? WHERE id=?",
+                     (at, (data.get("by") or "")[:80], person_id))
     n = conn.total_changes
     conn.commit()
     conn.close()
@@ -3739,6 +3741,7 @@ def delete_person(person_id):
                 "DELETE FROM person_baselines WHERE person_id=?",
                 "DELETE FROM person_activity WHERE person_id=?",      # DELETE_ALL_V1: every per-person
                 "DELETE FROM face_events WHERE person_id=?",          # table, as the privacy policy says
+                "DELETE FROM person_faces_in WHERE person_id=?",      # HOME_SYNC_V2
                 "DELETE FROM persons WHERE id=?"):
         try:
             conn.execute(sql, (person_id,))
@@ -3885,6 +3888,61 @@ def clear_person_photo(person_id):
     conn.commit()
     conn.close()
     return jsonify({"status": "ok"})
+
+
+# HOME_SYNC_V2: the face views one camera has confirmed help every camera in the same home. They are lists of
+# numbers, never pictures. Only faces are shared: clothing looks, body proportions and walking numbers depend
+# on where a camera stands, and mixing them between cameras would make names worse, not better.
+FACE_MODEL = "sface_2021dec"
+
+
+@app.route("/identity/faces", methods=["GET"])
+@require_api_key
+def identity_faces():
+    import base64
+    import numpy as np
+    conn = get_db()
+    named = {r[0] for r in conn.execute("SELECT id FROM persons WHERE name IS NOT NULL AND TRIM(name) != ''")}
+    conn.close()
+    out = {}
+    try:
+        z = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "identity_v8_faces.npz"), allow_pickle=False)
+        for pid in z.files:
+            v = np.asarray(z[pid], dtype="<f4")
+            if pid in named and v.ndim == 2 and len(v):
+                out[pid] = {"n": int(v.shape[0]), "dim": int(v.shape[1]), "b64": base64.b64encode(v.tobytes()).decode()}
+    except (OSError, ValueError):
+        pass
+    return jsonify({"status": "ok", "model": FACE_MODEL, "people": out})
+
+
+@app.route("/persons/<person_id>/faces", methods=["POST"])
+@require_api_key
+def person_faces(person_id):
+    """Leaves face views for the camera pipeline to check and learn (person_hook _import_home_faces)."""
+    import base64
+    import numpy as np
+    d = request.get_json(silent=True) or {}
+    if d.get("model") != FACE_MODEL:
+        return jsonify({"status": "error", "reason": "a different face model"}), 409
+    try:
+        v = np.frombuffer(base64.b64decode(d["b64"], validate=True), dtype="<f4").reshape(-1, int(d["dim"]))
+        ok = 0 < len(v) <= 400 and v.shape[1] == 128 and bool(np.isfinite(v).all())
+    except Exception:
+        ok = False
+    if not ok:
+        return jsonify({"status": "error", "reason": "not face views"}), 400
+    conn = get_db()
+    row = conn.execute("SELECT name FROM persons WHERE id=?", (person_id,)).fetchone()
+    if not row or not (row["name"] or "").strip():
+        conn.close()
+        return jsonify({"status": "error", "reason": "no such person"}), 404
+    conn.execute("CREATE TABLE IF NOT EXISTS person_faces_in (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                 "person_id TEXT NOT NULL, b64 TEXT NOT NULL, at TEXT DEFAULT (datetime('now')))")
+    conn.execute("INSERT INTO person_faces_in (person_id, b64) VALUES (?,?)", (person_id, d["b64"]))
+    conn.commit()
+    conn.close()
+    return jsonify({"status": "ok", "queued": int(len(v))})
 
 
 if __name__ == "__main__":

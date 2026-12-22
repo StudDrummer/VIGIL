@@ -213,6 +213,58 @@ def test_relink_after_a_short_loss():
     ph._V8.stats["face"] = {"same": [], "diff": []}
 
 
+def test_faces_from_the_homes_other_cameras():
+    """HOME_SYNC_V2: shared views are learned, never push out this camera's own, and a mistake does not spread."""
+    def unit(v):
+        return (v / np.linalg.norm(v)).astype("float32")
+    r = np.random.default_rng(9)
+    mom, dad = unit(r.normal(size=128)), unit(r.normal(size=128))
+    near = lambda c: unit(c + r.normal(size=128) * 0.05)
+    f = vi.Fusion(path=os.path.join(tempfile.mkdtemp(), "v8.json"))
+    f.learn_face("dad", [(near(dad), 1.0)])
+    n, bad = f.import_faces("mom", [near(mom), near(dad)], others={"mom", "dad"})
+    assert (n, bad) == (1, 1), (n, bad)                    # dad's face sent as mom's is refused
+    assert f.face_sim([(near(mom), 1.0)], "mom") > 0.5 and f.face_sim([(near(dad), 1.0)], "mom") < 0.4
+    own = [unit(r.normal(size=128)) for _ in range(58)]
+    f.face_gal["dad"] = list(own)
+    f.import_faces("dad", [unit(r.normal(size=128)) for _ in range(30)])
+    assert len(f.face_gal["dad"]) == 60 and all((f.face_gal["dad"][i] == own[i]).all() for i in range(58))
+    assert f.import_faces("nobody", [np.full(128, np.nan)]) == (0, 0) and "nobody" not in f.face_gal
+
+
+def test_pipeline_learns_the_queued_faces():
+    import base64
+    import sqlite3
+    db = os.path.join(os.path.dirname(os.path.abspath(ph.__file__)), "vigil.db")
+    v = np.random.default_rng(4).normal(size=(2, 128)).astype("<f4")
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE IF NOT EXISTS persons (id TEXT PRIMARY KEY, name TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS person_faces_in (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL, b64 TEXT NOT NULL, at TEXT)")
+    c.execute("INSERT OR REPLACE INTO persons (id, name) VALUES ('t_home', 'Tess')")
+    for pid in ("t_home", "t_gone"):
+        c.execute("INSERT INTO person_faces_in (person_id, b64) VALUES (?,?)", (pid, base64.b64encode(v.tobytes()).decode()))
+    c.commit()
+    keep = ph._V8, ph._V8_FACE
+    try:
+        ph._V8 = vi.Fusion(path=os.path.join(tempfile.mkdtemp(), "v8.json"))
+        ph._V8_FACE = type("On", (), {"ok": True})()
+        ph._HF["t"] = 0.0
+        ph._import_home_faces()
+        assert len(ph._V8.face_gal.get("t_home", [])) == 2 and "t_gone" not in ph._V8.face_gal
+        c.execute("INSERT INTO person_faces_in (person_id, b64) VALUES ('t_home', ?)", (base64.b64encode((-v).tobytes()).decode(),))
+        c.commit()
+        ph._V8_FACE = type("Off", (), {"ok": False})()        # face matching turned off for this camera
+        ph._HF["t"] = 0.0
+        ph._import_home_faces()
+        assert len(ph._V8.face_gal["t_home"]) == 2
+        assert c.execute("SELECT COUNT(*) FROM person_faces_in").fetchone()[0] == 0
+    finally:
+        ph._V8, ph._V8_FACE = keep
+        c.execute("DELETE FROM persons WHERE id='t_home'")
+        c.commit()
+        c.close()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

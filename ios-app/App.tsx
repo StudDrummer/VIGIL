@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (20)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (21)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -4965,11 +4965,11 @@ export default function App() {
       const b64=r?.assets?.[0]?.base64;
       if(!b64){ Alert.alert('Could not read that photo','Try a different picture.'); return; }
       await AX.post(`${url()}/persons/${p.id}/photo/set`,{photo_b64:b64},{timeout:15000});
-      bumpPhoto(p.id);
+      bumpPhoto(p.id);homeSyncRef.current?.();     // HOME_SYNC_V2: the same picture in every room
     }catch(_e){ Alert.alert('Could not update the photo','Check the connection to the camera unit.'); }
   },[]);
   const setInitials=useCallback(async(p:Person)=>{
-    try{ await AX.post(`${url()}/persons/${p.id}/photo/clear`,{},{timeout:8000}); bumpPhoto(p.id); }
+    try{ await AX.post(`${url()}/persons/${p.id}/photo/clear`,{},{timeout:8000}); bumpPhoto(p.id); homeSyncRef.current?.(); }
     catch(_e){ Alert.alert('Could not update the photo','Check the connection to the camera unit.'); }
   },[]);
   const editPerson=useCallback((p:Person)=>{
@@ -4984,7 +4984,7 @@ export default function App() {
         {text:'Cancel',style:'cancel'},
         {text:'Save',onPress:async(v?:string)=>{const h=parseHeightCm(v||'');
           if(h==null){Alert.alert('Check the height',pUnits==='us'?'Use feet and inches, like 5\'6".':'Use centimetres, like 168.');return;}
-          try{await AX.post(`${url()}/persons/${p.id}/height`,{height_cm:h},{timeout:8000});fetchPersons();}
+          try{await AX.post(`${url()}/persons/${p.id}/height`,{height_cm:h},{timeout:8000});fetchPersons();homeSyncRef.current?.();}
           catch(_e){Alert.alert('Could not save','Check the connection to the camera.');}}},
       ],'plain-text',p.height_cm?fmtHeight(p.height_cm,pUnits):'')},
       {text:'Choose photo',onPress:()=>choosePhoto(p)},
@@ -4992,7 +4992,7 @@ export default function App() {
       {text:p.is_resident?'Mark as visitor':'Mark as resident',onPress:()=>savePersonEdit(p,p.name??'Person',!p.is_resident)},
       // AWAY_V1: someone travelling is never given to anyone the camera sees
       {text:p.away?`${p.name??'They'} is back home`:`${p.name??'They'} is away (travelling)`,onPress:async()=>{
-        try{await AX.post(`${url()}/persons/${p.id}/away`,{away:!p.away},{timeout:8000});fetchPersons();
+        try{await AX.post(`${url()}/persons/${p.id}/away`,{away:!p.away},{timeout:8000});fetchPersons();homeSyncRef.current?.();
           if(!p.away)Alert.alert(`${p.name} is away`,`VIGIL will not label anyone as ${p.name} until you mark them back home.`);}
         catch(_e){Alert.alert('Could not save','Check the connection to the camera.');}}},
       ...(others.length>0?[{text:'Same person as another entry',onPress:()=>Alert.alert(
@@ -5191,18 +5191,27 @@ export default function App() {
   useEffect(()=>{const site=cloud?.siteId;if(!site)return;   // SWITCH_FAST_V1
     SITE_CACHE[site]={persons,alerts,personToday:personToday??SITE_CACHE[site]?.personToday};},[persons,alerts,personToday,cloud?.siteId]);
   const _named=persons.filter(p=>!!p.name);
-  const selPid:string|null=(homePid&&_named.some(p=>p.id===homePid))?homePid
-    :(_named.find(p=>!!p.is_resident)?.id??_named[0]?.id??null);
+  // HOME_SYNC_V2: each camera has its own number for a person, so the choice is remembered by name and the
+  // same person stays on screen in the next room
+  const pickedName=useRef('');
+  const _picked=homePid?_named.find(p=>p.id===homePid):undefined;
+  if(_picked)pickedName.current=(_picked.name||'').trim().toLowerCase();
+  const selPid:string|null=_picked?_picked.id
+    :(_named.find(p=>!!pickedName.current&&(p.name||'').trim().toLowerCase()===pickedName.current)?.id??_named.find(p=>!!p.is_resident)?.id??_named[0]?.id??null);
+  const selName=(_named.find(p=>p.id===selPid)?.name||'').trim();
   useEffect(()=>{
     if(!selPid||!jetsonOk||demoMode){setPersonToday(null);return;}
     let alive=true;
     const pid=selPid;
-    const load=()=>AX.get(`${url()}/persons/${encodeURIComponent(pid)}/today`,{timeout:8000})
+    const c=cloud,wide=!!c&&homeSitesOf(c.sites,c.siteId).length>=2&&!!selName;
+    const one=()=>AX.get(`${url()}/persons/${encodeURIComponent(pid)}/today`,{timeout:8000});
+    // HOME_SYNC_V2: their whole day, over every room of this home (an older gateway: this room only)
+    const load=()=>(wide&&c?AX.get(`${c.gateway}/auth/home/${c.siteId}/today?name=${encodeURIComponent(selName)}`,{timeout:15000}).catch(one):one())
       .then(r=>{if(alive)setPersonToday({...r.data,_pid:pid});}).catch(()=>{});
     setPersonToday((p:any)=>p?._pid===pid?p:null);load();     // SWITCH_FAST_V1: keep the cached day
     const id=setInterval(()=>{if(!kbOpenRef.current)load();},10000);
     return()=>{alive=false;clearInterval(id);};
-  },[selPid,jetsonOk,demoMode]);
+  },[selPid,selName,jetsonOk,demoMode,cloud?.siteId,cloud?.sites.length]);
   useEffect(()=>{if(!jetsonOk||demoMode)return;fetchSetupStatus();const id=setInterval(()=>{if(!kbOpenRef.current&&!zoneEditorRef.current)fetchSetupStatus();},30000);return()=>clearInterval(id);},[jetsonOk,demoMode,fetchSetupStatus]);
   useEffect(()=>{if(!jetsonOk||demoMode||showPersonModal)return;fetchPersons();const id=setInterval(()=>{if(!kbOpenRef.current)fetchPersons();},8000);return()=>clearInterval(id);},[jetsonOk,showPersonModal,fetchPersons]);
   // Tightened from 30s -> 6s: this is the "more than one person detected" identification
@@ -5348,8 +5357,8 @@ export default function App() {
     syncedHome.current=k;
     try{await AX.post(`${c.gateway}/auth/home/${c.siteId}/sync`,{},{timeout:90000});}catch(_e){}
   },[]);
-  useEffect(()=>{if(cloud&&!demoMode)syncHome().then(()=>fetchPersons()).catch(()=>{});},[cloud?.siteId,cloud?.sites.length,demoMode]);
-  homeSyncRef.current=()=>{syncHome(true).then(()=>fetchPersons()).catch(()=>{});};
+  useEffect(()=>{if(cloud&&!demoMode)syncHome().then(()=>{Object.keys(PHOTO_CACHE).forEach(k=>delete PHOTO_CACHE[k]);PHOTO_SUBS.forEach(f=>f());return fetchPersons();}).catch(()=>{});},[cloud?.siteId,cloud?.sites.length,demoMode]);
+  homeSyncRef.current=()=>{syncHome(true).then(()=>{Object.keys(PHOTO_CACHE).forEach(k=>delete PHOTO_CACHE[k]);PHOTO_SUBS.forEach(f=>f());return fetchPersons();}).catch(()=>{});};
   // HOMES_V1: where everyone in the home was last seen, across every room
   type HomePerson={name:string;is_resident:boolean;last_seen_at:string|null;last_room:string|null;last_site_id:string|null};
   const [homePeople,setHomePeople]=useState<HomePerson[]>([]);
@@ -5762,6 +5771,8 @@ export default function App() {
       {/* Activity ring */}
       <Text style={s.secHeader}>Activity</Text>
       <Text style={{color:C.muted,fontSize:12,marginHorizontal:20,marginTop:-6,lineHeight:17}}>Share of the time {dayName||'the resident'} was in view today that they were moving. Time out of view doesn't count.</Text>
+      {(personToday?.rooms?.length??0)>1&&<Text style={{color:C.muted,fontSize:12,marginHorizontal:20,marginTop:4,lineHeight:17}}>
+        {`All rooms together: ${personToday.rooms.map((r:any)=>`${r.room} ${Math.round((r.active_minutes||0)+(r.still_minutes||0))} min`).join(', ')}.${personToday.walk_room?` Walking measured in ${personToday.walk_room}.`:''}`}</Text>}
       {dayLoading
         ?<ActivityIndicator color={C.green} style={{marginVertical:40}}/>
         :<ActivityRing pct={((dayData?.active_minutes??0)+(dayData?.still_minutes??0))>=(selPid?5:20)?(dayData?.activity_level_pct??null):null} activeMin={dayData?.active_minutes??null} stillMin={dayData?.still_minutes??null}/>}
@@ -6609,6 +6620,35 @@ export default function App() {
           <View style={{flex:1,paddingBottom:34}}>
             <SheetBar onClose={()=>setSwitcher(false)} closeLabel="Done" title="Homes and rooms"/>
             <ScrollView style={{flex:1}}>
+              {cloud&&(()=>{   // HOME_SYNC_V2: cameras with no home share nothing, so offer to join them in one step
+                const loose=cloud.sites.filter(x=>!(x.home||'').trim());
+                const named=homeList.filter(h=>!!(h.sites[0].home||'').trim()).map(h=>h.label);
+                if(!loose.length||cloud.sites.length<2)return null;
+                const put=async(ids:string[],home:string)=>{
+                  try{
+                    let sites=cloud.sites;
+                    for(const id of ids){const r=await AX.post(`${cloud.gateway}/auth/site/${id}/settings`,{home},{timeout:15000});sites=r.data?.sites||sites;}
+                    const c2={...cloud,sites};setCloud(c2);AsyncStorage.setItem(SK_CLOUD,JSON.stringify(c2)).catch(()=>{});
+                    haptic('success');toast(`${home} is set`,{detail:'Everyone in it is being copied to every room.'});
+                  }catch(e:any){toast('Could not save',{detail:e?.response?.data?.reason||'Only the owner can change this. Check the internet and try again.'});}
+                };
+                const ask=(ids:string[])=>{
+                  const fresh=()=>Alert.prompt('Name this home','For example, Lals Home.',[{text:'Cancel',style:'cancel'},
+                    {text:'Save',onPress:(v?:string)=>{const h=(v||'').trim();if(h)put(ids,h);}}],'plain-text','');
+                  if(!named.length){fresh();return;}
+                  Alert.alert('Which home?',undefined,[...named.slice(0,5).map(h=>({text:h,onPress:()=>put(ids,h)})),
+                    {text:'A new home',onPress:fresh},{text:'Cancel',style:'cancel' as const}]);
+                };
+                return(
+                  <View style={{marginHorizontal:20,marginTop:18,padding:16,borderRadius:16,backgroundColor:C.cardHi}}>
+                    <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>{loose.length===1?`${loose[0].name} is not in a home yet`:`${loose.length} cameras are not in a home yet`}</Text>
+                    <Text style={{color:C.sub,fontSize:14,lineHeight:20,marginTop:4}}>Cameras share people, photos and alerts only when they are in the same home.</Text>
+                    {loose.length>1&&<TouchableOpacity accessibilityRole="button" onPress={()=>ask(loose.map(x=>x.id))} style={{minHeight:44,justifyContent:'center',marginTop:6}}>
+                      <Text style={{color:C.green,fontSize:16,fontWeight:'700'}}>{`Put all ${loose.length} in one home`}</Text></TouchableOpacity>}
+                    {loose.map(x=><TouchableOpacity key={x.id} accessibilityRole="button" onPress={()=>ask([x.id])} style={{minHeight:44,justifyContent:'center'}}>
+                      <Text style={{color:C.blue,fontSize:16}}>{`Choose a home for ${x.name}`}</Text></TouchableOpacity>)}
+                  </View>);
+              })()}
               {cloud&&homeList.map(hm=>{   // HOMES_V1: each home, its rooms, and renaming the home in one place
                 const named=!!(hm.sites[0].home||'').trim();
                 return(
@@ -6779,7 +6819,7 @@ export default function App() {
 
       {/* Person detail screen */}
       <Modal visible={showTeach} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setShowTeach(false)}>
-        {showTeach&&<TeachWhoScreen serverUrl={urlRef.current||FALLBACK_URL} units={pUnits} onClose={()=>{setShowTeach(false);fetchPersons();}}/>}
+        {showTeach&&<TeachWhoScreen serverUrl={urlRef.current||FALLBACK_URL} units={pUnits} onClose={()=>{setShowTeach(false);fetchPersons();homeSyncRef.current?.();}}/>}
       </Modal>
       {!!crashAsk&&!!cloud&&<CrashAsk cfg={cloud} reportId={crashAsk} onClose={()=>setCrashAsk(null)}/>}
       <Modal visible={!!selectedPerson} animationType="slide" presentationStyle="fullScreen">

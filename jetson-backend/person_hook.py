@@ -1750,6 +1750,42 @@ def _seed_faces_from_photos():
             pass
 
 
+_HF = {"t": 0.0}
+
+
+def _import_home_faces():
+    """HOME_SYNC_V2: learn the face views left by Server.py from the other cameras in this home."""
+    now = time.time()
+    if _V8 is None or now - _HF["t"] < 10:
+        return
+    _HF["t"] = now
+    import base64 as _b64
+    import sqlite3 as _sq
+    c = _sq.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vigil.db"), timeout=2)
+    try:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='person_faces_in'").fetchone():
+            return
+        rows = c.execute("SELECT id, person_id, b64 FROM person_faces_in ORDER BY id LIMIT 20").fetchall()
+        if not rows:
+            return
+        named = {r[0] for r in c.execute("SELECT id FROM persons WHERE name IS NOT NULL AND TRIM(name) != ''")}
+        on = _V8_FACE is not None and getattr(_V8_FACE, "ok", False)      # face matching off here: nothing is kept
+        for rid, pid, b in rows:
+            if on and pid in named:
+                try:
+                    n, bad = _V8.import_faces(pid, np.frombuffer(_b64.b64decode(b), dtype="<f4").reshape(-1, 128), named)
+                    if n or bad:
+                        print("[V8] %s: %d face views from the home's other cameras%s" % (
+                            pid, n, ", %d refused (looked like someone else)" % bad if bad else ""), flush=True)
+                except Exception as e:
+                    print("[V8] shared faces error for %s: %s" % (pid, e), flush=True)
+            c.execute("DELETE FROM person_faces_in WHERE id=?", (rid,))
+        _V8.save(force=True)
+        c.commit()
+    finally:
+        c.close()
+
+
 def _v8_raw(tid, pid):
     """Raw score of each cue for 'track tid is person pid' (None = no data)."""
     raw = {}
@@ -2298,6 +2334,10 @@ def vigil_track_persons(all_persons, room_id=None, frame=None, track_ids=None):
         _apply_merges()
         try:
             _seed_faces_from_photos()                            # PHOTO_SEED_V1
+        except Exception:
+            pass
+        try:
+            _import_home_faces()                                 # HOME_SYNC_V2
         except Exception:
             pass
         _boxes = [_kp_box(_k) for _k in all_persons]

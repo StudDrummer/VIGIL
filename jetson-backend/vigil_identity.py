@@ -454,6 +454,33 @@ class Fusion:
             self.dirty = True
         return added
 
+    def import_faces(self, pid, vecs, others=(), max_total=60):
+        """HOME_SYNC_V2: face views another camera in this home confirmed for the same person. They fill free
+        room only, so this camera's own views are never pushed out, and a view that looks more like someone
+        else here is refused, so one camera's mistake does not spread. Returns (added, refused)."""
+        g = self.face_gal.setdefault(pid, [])
+        rivals = [np.array(self.face_gal[o]) for o in others if o != pid and self.face_gal.get(o)]
+        added = refused = 0
+        for v in np.asarray(vecs, dtype=np.float32):
+            n = float(np.linalg.norm(v))
+            if len(g) >= max_total or not np.isfinite(n) or n <= 0:
+                break
+            v = v / n
+            own = float(np.max(np.array(g) @ v)) if g else None
+            if own is not None and own > 0.93:
+                continue
+            rival = max([float(np.max(r @ v)) for r in rivals], default=-1.0)
+            if rival > 0.45 and (own is None or rival >= own):
+                refused += 1
+                continue
+            g.append(v)
+            added += 1
+        if not g:
+            self.face_gal.pop(pid, None)
+        if added:
+            self.dirty = True
+        return added, refused
+
     def learn_walk(self, pid, sig, max_n=40):
         if sig is None:
             return False

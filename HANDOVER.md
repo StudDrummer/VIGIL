@@ -44,6 +44,12 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
   alerts from the list; overlapping syncs, merges and a reset camera could be taken for removals. App build 20.
   tests/test_homes_real.py runs Homes against two real camera servers.
 
+- HOME_SYNC_V2 (main, app build 21, not shipped): someone already on two cameras kept two photos and two sets of
+  details; now one value per field for the home, the room where it changed wins, first time the largest photo.
+  Confirmed face templates are shared (checked against everyone else before learning). /auth/home/<site>/today adds
+  minutes over rooms. App: the chosen person stays chosen between rooms, one step to join cameras into a home.
+  MUST ship together with the privacy page change (branch home-sharing in the website repo).
+
 ## Decisions
 - Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
 - Native navigation (react-native-screens native stack and tabs) is a separate branch after the labs:

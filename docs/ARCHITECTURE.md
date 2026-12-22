@@ -68,8 +68,10 @@ or on the VIGIL Cloud server with a small relay box next to the camera.
   An owner can lock a camera to stick figures only (enforced by the gateway
   and the camera), and every opening of live video is logged.
 - A person marked away is never given to anyone the camera sees.
-- Cameras in one home share who its people are (name, details, photo, consent), copied by the gateway;
-  what each camera measures and its identity templates stay in that camera's own store.
+- Cameras in one home hold one record of each person (HOME_SYNC_V2): name, photo, details, consent, away, and
+  the face templates each camera has confirmed, copied by the gateway, which keeps only hashes. Measurements,
+  clothing fingerprints, body proportions and walking signatures stay in each camera's own store: they depend
+  on where the camera stands. Adding a home's walking speeds together waits for floor calibration.
 - Each camera has its own database and its own container; the gateway checks
   the signed-in person's access on every request.
 - Biometric templates, databases and credentials are excluded from this

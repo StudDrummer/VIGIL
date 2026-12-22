@@ -107,6 +107,11 @@ def init_db():
     CREATE TABLE IF NOT EXISTS home_links (
         site_id TEXT NOT NULL, person_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT,
         PRIMARY KEY (site_id, person_id));
+    CREATE TABLE IF NOT EXISTS home_seen (
+        site_id TEXT NOT NULL, person_id TEXT NOT NULL, field TEXT NOT NULL, h TEXT NOT NULL,
+        PRIMARY KEY (site_id, person_id, field));
+    CREATE TABLE IF NOT EXISTS home_value (
+        key TEXT NOT NULL, field TEXT NOT NULL, h TEXT NOT NULL, PRIMARY KEY (key, field));
     CREATE TABLE IF NOT EXISTS home_gone (
         key TEXT NOT NULL, site_id TEXT NOT NULL, PRIMARY KEY (key, site_id));
     """)
@@ -831,7 +836,7 @@ def _copy_person(p, b):
     if pid and p.get("consent_at"):
         try:
             requests.post("%s/persons/%s/consent" % (b["internal_url"].rstrip("/"), pid),
-                          json={"given": True, "by": p.get("consent_by") or "copied"},
+                          json={"given": True, "by": p.get("consent_by") or "", "at": p.get("consent_at")},
                           headers={"X-VIGIL-Key": b["api_key"]}, timeout=20)
         except Exception:
             pass
@@ -952,6 +957,120 @@ def _ask_sites(ids, path, timeout=8):
     return {sid: out.get(sid) for sid in ids}
 
 
+# HOME_SYNC_V2: one person, one record. Copying only the people a camera was missing left someone already on
+# two cameras with two photos and two sets of details. Now each field has one value for the home. The gateway
+# keeps only fingerprints (hashes) of the values, never the values: a camera whose value differs from what it
+# held at the last pass is where someone changed it, and that change goes to the other rooms.
+_DETAILS = ("birth_year", "sex", "weight_kg", "emergency_name", "emergency_phone", "relationship")
+_SYNC_FIELDS = ("photo", "height_cm", "resident", "consent", "away") + _DETAILS
+_NO_CLEAR = ("birth_year", "sex", "weight_kg")          # a camera cannot blank these, so a blank never wins
+
+
+def _field(p, f):
+    if f == "photo":
+        return p.get("photo_b64") or ""
+    if f == "resident":
+        return bool(p.get("is_resident"))
+    if f == "consent":
+        return (p.get("consent_by") or "") if p.get("consent_at") else None
+    if f == "away":
+        return bool(p.get("away"))
+    v = p.get(f)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else (v or None)
+
+
+def _fh(v):
+    return hashlib.sha256(json.dumps(v).encode()).hexdigest()[:24]
+
+
+def _set_field(site, pid, f, p):
+    """Give one camera's record of a person the value that p holds. True when the camera took it."""
+    v = _field(p, f)
+    if f == "photo":
+        path, body = "photo/set" if v else "photo/clear", {"photo_b64": v} if v else {}
+    elif f == "resident":
+        path, body = "identify", {"name": (p.get("name") or "").strip(), "is_resident": v}
+    elif f == "consent":
+        path, body = "consent", {"given": False} if v is None else {"given": True, "by": v, "at": p.get("consent_at")}
+    elif f == "away":
+        path, body = "away", {"away": v}
+    elif f == "height_cm":
+        path, body = "height", {"height_cm": v}
+    else:
+        path, body = "details", {f: "" if v is None else p.get(f)}
+    try:
+        return requests.post("%s/persons/%s/%s" % (site["internal_url"].rstrip("/"), pid, path), json=body,
+                             headers={"X-VIGIL-Key": site["api_key"]}, timeout=20).status_code == 200
+    except Exception:
+        return False
+
+
+def _sync_profiles(c, members, people, ids):
+    """members: {key: [(site, person id)]}; people: what each answering camera holds now."""
+    all_s = sites()
+    seen = {(r[0], r[1], r[2]): r[3] for r in c.execute(
+        "SELECT site_id, person_id, field, h FROM home_seen WHERE site_id IN (%s)" % ",".join("?" * len(ids)), ids)}
+    for k, ms in members.items():
+        live = [m for m in ms if m[0] in people and m[1] in people[m[0]]]
+        if not live:
+            continue
+        value = dict(c.execute("SELECT field, h FROM home_value WHERE key=?", (k,)).fetchall())
+        rec = {m: people[m[0]][m[1]] for m in live}
+        for f in _SYNC_FIELDS:
+            now = {m: _fh(_field(rec[m], f)) for m in live}
+            usable = [m for m in live if not (f in _NO_CLEAR and _field(rec[m], f) is None)]
+            changed = [m for m in usable if seen.get(m + (f,)) not in (None, now[m])]
+            holders = [m for m in usable if now[m] == value.get(f)]
+            if changed:
+                win = changed[0]
+            elif holders:
+                win = holders[0]
+            elif value.get(f) and len(live) < len(ms):
+                win = None                                       # the room that has it is not answering: wait
+            else:                                                # first time: the fullest answer
+                order = sorted(usable, key=lambda m: str(rec[m].get("last_seen_at") or ""), reverse=True)
+                if f == "photo":
+                    order.sort(key=lambda m: -len(_field(rec[m], f)))       # the clearest picture
+                else:
+                    order.sort(key=lambda m: _field(rec[m], f) in (None, False, ""))
+                win = order[0] if order else None
+            for m in live:
+                if win and m != win and now[m] != now[win] and _set_field(all_s[m[0]], m[1], f, rec[win]):
+                    now[m] = now[win]
+                c.execute("INSERT OR REPLACE INTO home_seen (site_id, person_id, field, h) VALUES (?,?,?,?)", m + (f, now[m]))
+            if win:
+                c.execute("INSERT OR REPLACE INTO home_value (key, field, h) VALUES (?,?,?)", (k, f, now[win]))
+
+
+def _sync_faces(c, members, live):
+    """Face views each camera has confirmed, offered to the home's other cameras. Sent again only when they change."""
+    all_s = sites()
+    got = {sid: d for sid, d in _ask_sites(live, "/identity/faces", timeout=20).items()
+           if isinstance(d, dict) and isinstance(d.get("people"), dict)}
+    for ms in members.values():
+        for sid, pid in ms:
+            v = got.get(sid, {}).get("people", {}).get(pid)
+            if not v:
+                continue
+            h = _fh([got[sid].get("model"), v.get("b64")])
+            for tsid, tpid in ms:
+                if tsid == sid or tsid not in got or got[tsid].get("model") != got[sid].get("model"):
+                    continue
+                f = "faces<%s/%s" % (sid, pid)
+                if c.execute("SELECT 1 FROM home_seen WHERE site_id=? AND person_id=? AND field=? AND h=?",
+                             (tsid, tpid, f, h)).fetchone():
+                    continue
+                try:
+                    r = requests.post("%s/persons/%s/faces" % (all_s[tsid]["internal_url"].rstrip("/"), tpid),
+                                      json={"model": got[sid].get("model"), "dim": v.get("dim"), "b64": v.get("b64")},
+                                      headers={"X-VIGIL-Key": all_s[tsid]["api_key"]}, timeout=20)
+                    if r.status_code == 200:
+                        c.execute("INSERT OR REPLACE INTO home_seen (site_id, person_id, field, h) VALUES (?,?,?,?)",
+                                  (tsid, tpid, f, h))
+                except Exception:
+                    pass
+
+
 def _sync_home(ids):
     """Make every answering camera in one home know the same named people. Returns rooms skipped."""
     if len(ids) < 2:
@@ -1015,7 +1134,7 @@ def _sync_home(ids):
                 c.execute("DELETE FROM home_gone WHERE key=? AND site_id=?", (k, sid))   # added back by hand
         # 4. each camera that is missing someone gets them, photo and all
         gone = {(r[0], r[1]) for r in c.execute("SELECT key, site_id FROM home_gone")}
-        members = {}
+        members, copied = {}, set()
         for (sid, pid), lk in link.items():
             members.setdefault(lk[0], []).append((sid, pid))
         for k, ms in members.items():
@@ -1033,10 +1152,23 @@ def _sync_home(ids):
                 code, pid = _copy_person(src[0], all_s[t])
                 if code == 200 and pid:
                     link[(t, str(pid))] = [k, nm(src[0])]
-                    people[t][str(pid)] = dict(src[0], id=pid)
+                    copied.add(k)
         for (sid, pid), lk in link.items():
             c.execute("INSERT OR REPLACE INTO home_links (site_id, person_id, key, name) VALUES (?,?,?,?)",
                       (sid, pid, lk[0], lk[1]))
+        # 5. one photo, one set of details, and the same confirmed faces in every room (HOME_SYNC_V2)
+        if copied:                                               # read back the records just made
+            for sid, ps in _ask_sites(live, "/persons", timeout=20).items():
+                if isinstance(ps, list):
+                    people[sid] = {str(p["id"]): p for p in ps if nm(p)}
+        members = {}
+        for (sid, pid), lk in link.items():
+            members.setdefault(lk[0], []).append((sid, pid))
+        _sync_profiles(c, members, people, ids)
+        _sync_faces(c, members, live)
+        c.execute("DELETE FROM home_seen WHERE NOT EXISTS (SELECT 1 FROM home_links l WHERE l.site_id=home_seen.site_id "
+                  "AND l.person_id=home_seen.person_id)")
+        c.execute("DELETE FROM home_value WHERE key NOT IN (SELECT key FROM home_links)")
         c.commit()
         c.close()
     return skipped
@@ -1117,6 +1249,37 @@ def home_people(site_id):
             visitors.append({"site_id": sid, "room": room, "count": unnamed})
     people = sorted(merged.values(), key=lambda m: (not m["is_resident"], m["name"].lower()))
     return jsonify({"status": "ok", "home": _home_name(site_id, names, all_s), "people": people, "visitors": visitors})
+
+
+@app.route("/auth/home/<site_id>/today")
+@require_user
+def home_person_today(site_id):
+    """HOME_SYNC_V2: one person's day over every room. Minutes add up; walking numbers come from the room with
+    the most readings, because two cameras measure speed slightly differently and an average would mean neither."""
+    if not (_role(site_id) or g.is_admin):
+        return jsonify({"status": "error", "reason": "not your camera"}), 403
+    want = " ".join(str(request.args.get("name") or "").lower().split())
+    ids, names, all_s = _my_home(site_id), _site_names(), sites()
+    people = _ask_sites(ids, "/persons")
+    days = []
+    for sid in ids:
+        for p in people.get(sid) or []:
+            if want and " ".join((p.get("name") or "").lower().split()) == want:
+                d = _ask_sites([sid], "/persons/%s/today" % p["id"]).get(sid)
+                if isinstance(d, dict) and "active_minutes" in d:
+                    days.append((sid, d))
+    if not days:
+        return jsonify({"status": "error", "reason": "nobody of that name here"}), 404
+    best = max(days, key=lambda x: (x[1].get("camera_data_points") or 0, x[0] == site_id))
+    act = sum(d.get("active_minutes") or 0 for _, d in days)
+    still = sum(d.get("still_minutes") or 0 for _, d in days)
+    out = dict(best[1], active_minutes=round(act, 1), still_minutes=round(still, 1),
+               activity_level_pct=round(100.0 * act / (act + still), 1) if act + still > 0 else None,
+               walk_room=_room_name(best[0], names, all_s) if best[1].get("camera_data_points") else None,
+               rooms=[{"room": _room_name(sid, names, all_s), "active_minutes": d.get("active_minutes"),
+                       "still_minutes": d.get("still_minutes")} for sid, d in days],
+               silent=[_room_name(sid, names, all_s) for sid in ids if not isinstance(people.get(sid), list)])
+    return jsonify(out)
 
 
 @app.route("/auth/home/<site_id>/rename", methods=["POST"])

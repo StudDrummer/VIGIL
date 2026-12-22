@@ -89,6 +89,73 @@ try:
     check("a rename follows on the real servers",
           [x["name"] for sid in URL for x in cam(sid, "GET", "/persons").json()] == ["Mom", "Mom"])
 
+    # ---- HOME_SYNC_V2: someone already on both cameras becomes one record
+    import base64
+    import numpy as np
+
+    def both(name, field):
+        return [next(p for p in cam(sid, "GET", "/persons").json() if p["name"] == name)[field] for sid in URL]
+
+    def sync():
+        assert C.post("/auth/home/home01/sync", headers=H).status_code == 200
+    ids = {}
+    for sid, photo, extra in (("home01", "c21hbGw=", {"height_cm": 172}), ("home02", "YSBiaWdnZXIgY2xlYXJlciBwaG90bw==", {"birth_year": 1980})):
+        ids[sid] = cam(sid, "POST", "/persons/new", dict(extra, name="Rushil", photo_b64=photo)).json()["person_id"]
+    cam("home01", "POST", "/persons/%s/consent" % ids["home01"], {"by": "Mom", "at": "2026-12-01 09:00:00"})
+    check("two cameras start with two different photos", len(set(both("Rushil", "photo_b64"))) == 2)
+    sync()
+    check("one photo in every room, the clearer one", both("Rushil", "photo_b64") == ["YSBiaWdnZXIgY2xlYXJlciBwaG90bw=="] * 2, both("Rushil", "photo_b64"))
+    check("details from each camera fill the other", both("Rushil", "height_cm") == [172, 172] and both("Rushil", "birth_year") == [1980, 1980])
+    check("consent keeps its real date", both("Rushil", "consent_at") == ["2026-12-01 09:00:00"] * 2, both("Rushil", "consent_at"))
+    cam("home01", "POST", "/persons/%s/photo/set" % ids["home01"], {"photo_b64": "bmV3"})
+    sync()
+    check("a new photo chosen in one room wins, though it is smaller", both("Rushil", "photo_b64") == ["bmV3"] * 2, both("Rushil", "photo_b64"))
+    cam("home02", "POST", "/persons/%s/photo/set" % ids["home02"], {"photo_b64": "bmV3ZXI="})
+    cam("home01", "POST", "/persons/%s/height" % ids["home01"], {"height_cm": 175})
+    sync(); sync()
+    check("changes made in different rooms both arrive and stay", both("Rushil", "photo_b64") == ["bmV3ZXI="] * 2 and both("Rushil", "height_cm") == [175, 175])
+    cam("home02", "POST", "/persons/%s/photo/clear" % ids["home02"])
+    cam("home02", "POST", "/persons/%s/away" % ids["home02"], {"away": True})
+    cam("home02", "POST", "/persons/%s/consent" % ids["home02"], {"given": False})
+    sync()
+    check("initials, away and withdrawn consent follow", [not x for x in both("Rushil", "photo_b64")] == [True] * 2
+          and both("Rushil", "away") == [1, 1] and both("Rushil", "consent_at") == [None, None])
+    cam("home01", "POST", "/persons/%s/away" % ids["home01"], {"away": False})
+    sync()
+    check("back home follows too", both("Rushil", "away") == [0, 0])
+
+    # confirmed face views, by way of the real files and tables
+    rng = np.random.RandomState(1)
+    f = rng.randn(5, 128).astype("float32"); f /= np.linalg.norm(f, axis=1, keepdims=True)
+    face_file = os.path.join(BACK, "identity_v8_faces.npz")
+    had = os.path.exists(face_file)
+    if not had:
+        np.savez(face_file, **{ids["home01"]: f, "someone_unnamed": f})
+        try:
+            got = cam("home01", "GET", "/identity/faces").json()["people"]
+            check("only named people's faces are offered", list(got) == [ids["home01"]], list(got))
+            sync()
+            db2 = os.path.join(TMP, "home02", "passive-health-moniter", "vigil.db")
+            rows = gateway.sqlite3.connect(db2).execute("SELECT person_id, b64 FROM person_faces_in").fetchall()
+            check("they wait for the other camera's pipeline, under its own record of him", len(rows) == 1 and rows[0][0] == ids["home02"]
+                  and np.allclose(np.frombuffer(base64.b64decode(rows[0][1]), "<f4").reshape(-1, 128), f), len(rows))
+            sync()
+            n = gateway.sqlite3.connect(db2).execute("SELECT COUNT(*) FROM person_faces_in").fetchone()[0]
+            check("the same faces are not sent again", n == 1, n)
+        finally:
+            os.remove(face_file)
+    check("a wrong face model is refused", cam("home02", "POST", "/persons/%s/faces" % ids["home02"], {"model": "x", "dim": 128, "b64": ""}).status_code == 409)
+    check("junk is refused", cam("home02", "POST", "/persons/%s/faces" % ids["home02"], {"model": "sface_2021dec", "dim": 128, "b64": "AAAA"}).status_code == 400)
+
+    # one day over every room
+    for sid, a_, s_2 in (("home01", 600, 1200), ("home02", 300, 300)):
+        cam(sid, "POST", "/persons/activity", {"items": [{"person_id": ids[sid], "active_s": a_, "still_s": s_2}]})
+    d = C.get("/auth/home/home01/today?name=rushil", headers=H).get_json()
+    check("minutes add up over the rooms", d["active_minutes"] == 15 and d["still_minutes"] == 25 and d["activity_level_pct"] == 37.5 and len(d["rooms"]) == 2, d)
+    check("a stranger's name is not found", C.get("/auth/home/home01/today?name=nobody", headers=H).status_code == 404)
+    kept = gateway.sqlite3.connect(gateway.DB_PATH).execute("SELECT * FROM home_value").fetchall()
+    check("the gateway keeps fingerprints, never a photo or a detail", kept and all(len(x[2]) == 24 for x in kept))
+
     r = cam("home02", "POST", "/alert/fall", {"hip_drop_pct": 0.5, "torso_angle": 80})
     a = C.get("/auth/home/home01/alerts", headers=H).get_json()["alerts"]
     check("a kitchen fall shows while viewing the living room", len(a) == 1 and a[0]["room"] == "Kitchen"
