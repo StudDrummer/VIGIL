@@ -124,6 +124,14 @@ try:
     sync()
     check("back home follows too", both("Rushil", "away") == [0, 0])
 
+    cam("home01", "POST", "/persons/%s/details" % ids["home01"], {"birth_year": None, "emergency_phone": "+1 206 555 0100"})
+    sync()
+    check("a detail can be cleared, everywhere", both("Rushil", "birth_year") == [None, None] and both("Rushil", "emergency_phone") == ["+1 206 555 0100"] * 2,
+          both("Rushil", "birth_year"))
+    cam("home02", "POST", "/persons/%s/height" % ids["home02"], {"height_cm": None})
+    sync()
+    check("and a height", both("Rushil", "height_cm") == [None, None])
+
     # confirmed face views, by way of the real files and tables
     rng = np.random.RandomState(1)
     f = rng.randn(5, 128).astype("float32"); f /= np.linalg.norm(f, axis=1, keepdims=True)

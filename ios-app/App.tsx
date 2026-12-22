@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (21)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (22)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -714,6 +714,8 @@ type PushState='on'|'off'|'ask'|'unavailable'|'busy';
 async function enablePush(cfg:CloudCfg,ask:boolean):Promise<PushState>{
   if(!PushMod?.enable)return 'unavailable';
   try{
+    if(ask)await AsyncStorage.removeItem('vigil_push_paused');
+    else if(await AsyncStorage.getItem('vigil_push_paused'))return 'ask';      // SETTINGS_FREE_V1: turned off here on purpose
     if(!ask){const st=await PushMod.status();if(st!=='on')return st;}
     const tok:string=await PushMod.enable();
     await axios.post(`${cfg.gateway}/auth/push-token`,{token:tok,env:__DEV__?'sandbox':'production'},{timeout:12000,headers:{'X-VIGIL-Key':cfg.token}});
@@ -745,6 +747,10 @@ function AlertsOnCard({cfg}:{cfg:CloudCfg}){
       <View style={{flex:1}}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>{title}</Text>
         <Text style={{color:C.sub,fontSize:13,marginTop:3,lineHeight:18}}>{sub}</Text>
+        {st==='on'&&<TouchableOpacity accessibilityRole="button" style={{minHeight:44,justifyContent:'center'}} onPress={()=>Alert.alert('Turn off alerts on this phone?','You will not get a notification here if someone falls. Alert emails and other phones keep working.',[
+          {text:'Keep them on',style:'cancel'},
+          {text:'Turn off',style:'destructive',onPress:async()=>{setSt('busy');await AsyncStorage.setItem('vigil_push_paused','1').catch(()=>{});await disablePush(cfg);setSt('ask');}}])}>
+          <Text style={{color:C.sub,fontSize:14}}>Turn off on this phone</Text></TouchableOpacity>}
         {st==='ask'&&<TouchableOpacity onPress={on} style={[s.btnPrimary,{marginTop:10,paddingVertical:12}]}><Text style={s.btnPrimaryTxt}>Turn on alerts</Text></TouchableOpacity>}
         {st==='off'&&<TouchableOpacity onPress={()=>PushMod?.openSettings?.()} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open Settings</Text></TouchableOpacity>}
         {st==='busy'&&<ActivityIndicator color={C.green} style={{marginTop:8,alignSelf:'flex-start'}}/>}
@@ -974,6 +980,40 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
     </Modal>);
 }
 
+// SETTINGS_FREE_V1: change the password or the email of the account
+function SignInDetails({cfg,email,onUser}:{cfg:CloudCfg;email:string;onUser:(u:any)=>void}){
+  const [open,setOpen]=useState<''|'pw'|'email'|'code'>('');
+  const [a,setA]=useState('');const [b,setB]=useState('');
+  const [busy,setBusy]=useState(false);const [msg,setMsg]=useState<string|null>(null);
+  const show=(o:''|'pw'|'email')=>{setOpen(o);setA('');setB('');setMsg(null);};
+  const send=async(path:string,body:any,done:(d:any)=>void)=>{
+    setBusy(true);setMsg(null);
+    try{const r=await axios.post(`${cfg.gateway}${path}`,body,{timeout:15000,headers:{'X-VIGIL-Key':cfg.token}});done(r.data);}
+    catch(e:any){setMsg(e?.response?.data?.reason||'Could not save. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
+  const inp={color:C.text,fontSize:16,paddingHorizontal:12,paddingVertical:12,backgroundColor:C.bg,borderRadius:10,borderWidth:1,borderColor:C.border,marginTop:8};
+  const link=(t:string,f:()=>void)=>(<TouchableOpacity accessibilityRole="button" onPress={f} style={{minHeight:44,justifyContent:'center'}}><Text style={{color:C.blue,fontSize:15}}>{t}</Text></TouchableOpacity>);
+  const btn=(t:string,ok:boolean,f:()=>void)=>(<TouchableOpacity disabled={busy||!ok} onPress={f} style={[s.btnPrimary,{marginTop:10,opacity:busy||!ok?0.5:1}]}><Text style={s.btnPrimaryTxt}>{t}</Text></TouchableOpacity>);
+  return(
+    <View style={{marginTop:10}}>
+      {open===''&&<>{link('Change password',()=>show('pw'))}{link('Change email',()=>show('email'))}</>}
+      {open==='pw'&&<>
+        <TextInput style={inp} value={a} onChangeText={setA} placeholder="Current password" placeholderTextColor={C.muted} secureTextEntry autoCapitalize="none" textContentType="password"/>
+        <TextInput style={inp} value={b} onChangeText={setB} placeholder="New password, 8 characters or more" placeholderTextColor={C.muted} secureTextEntry autoCapitalize="none" textContentType="newPassword"/>
+        {btn('Change password',!!a&&b.length>=8,()=>send('/auth/password',{old_password:a,new_password:b},()=>{show('');setMsg('Password changed. Other phones are signed out.');}))}</>}
+      {open==='email'&&<>
+        <TextInput style={inp} value={b} onChangeText={setB} placeholder="New email" placeholderTextColor={C.muted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false}/>
+        <TextInput style={inp} value={a} onChangeText={setA} placeholder="Your password" placeholderTextColor={C.muted} secureTextEntry autoCapitalize="none" textContentType="password"/>
+        {btn('Send a code',!!a&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.trim()),()=>send('/auth/email',{email:b.trim(),password:a},()=>{setA('');setOpen('code');setMsg(`Code sent to ${b.trim()}. Until you type it, everything stays with ${email}.`);}))}</>}
+      {open==='code'&&<>
+        <TextInput style={inp} value={a} onChangeText={t=>setA(t.replace(/[^0-9]/g,'').slice(0,6))} placeholder="6-digit code" placeholderTextColor={C.muted} keyboardType="number-pad" textContentType="oneTimeCode"/>
+        {btn('Confirm',a.length===6,()=>send('/auth/email',{code:a},d=>{onUser(d.user);AsyncStorage.setItem('@vigil_last_email',d.user?.email||'').catch(()=>{});show('');setMsg('Email changed.');}))}</>}
+      {open!==''&&link('Cancel',()=>show(''))}
+      {!!msg&&<Text style={{color:C.sub,fontSize:13,marginTop:8,lineHeight:18}}>{msg}</Text>}
+    </View>);
+}
+
 function AccountSection({cfg}:{cfg:CloudCfg}){
   const [user,setUser]=useState<any>(null);
   const [name,setName]=useState('');
@@ -1016,7 +1056,7 @@ function AccountSection({cfg}:{cfg:CloudCfg}){
   return(
     <View style={[s.card,{marginHorizontal:16,marginTop:16}]}>
       <Text style={{color:C.text,fontSize:17,fontWeight:'700'}}>Your account</Text>
-      <Text style={{color:C.sub,fontSize:13,marginTop:4}}>{cfg.email}{user.role?` · ${user.role==='owner'?'Owner':'Caregiver'}`:''}</Text>
+      <Text style={{color:C.sub,fontSize:13,marginTop:4}}>{user.email||cfg.email}{user.role?` · ${user.role==='owner'?'Owner':'Caregiver'}`:''}</Text>
       {user.email_verified===false&&(
         <View style={{marginTop:12,padding:12,borderRadius:10,backgroundColor:C.orange+'18',borderWidth:1,borderColor:C.orange}}>
           <Text style={{color:C.text,fontSize:14,fontWeight:'700'}}>Confirm your email to get alert emails</Text>
@@ -1039,13 +1079,14 @@ function AccountSection({cfg}:{cfg:CloudCfg}){
       <View style={{flexDirection:'row',alignItems:'center',marginTop:18,paddingTop:14,borderTopWidth:1,borderTopColor:C.hair}}>
         <View style={{flex:1,paddingRight:10}}>
           <Text style={{color:C.text,fontSize:15,fontWeight:'600'}}>Email me alerts</Text>
-          <Text style={{color:C.sub,fontSize:12,marginTop:2,lineHeight:17}}>Falls, time on the floor, and when a camera goes offline, sent to {cfg.email}.</Text>
+          <Text style={{color:C.sub,fontSize:12,marginTop:2,lineHeight:17}}>Falls, time on the floor, and when a camera goes offline, sent to {user.email||cfg.email}.</Text>
         </View>
         <Switch value={!!user.email_alerts} disabled={busy} onValueChange={v=>save({email_alerts:v},v?'Alert emails are on.':'Alert emails are off.')}
           trackColor={{false:C.fill,true:C.green}} thumbColor="#FFFFFF"/>
       </View>
       <TouchableOpacity onPress={testEmail} disabled={busy} style={{paddingTop:14}}>
         <Text style={{color:C.blue,fontSize:15}}>Send me a test email</Text></TouchableOpacity>
+      <SignInDetails cfg={cfg} email={user.email||cfg.email} onUser={setUser}/>
       {msg&&<Text style={{color:C.sub,fontSize:13,marginTop:10,lineHeight:18}}>{msg}</Text>}
     </View>
   );
@@ -1659,9 +1700,11 @@ type HSPerson={id:string;name:string;resident:boolean;height_cm:number|null;cons
 type HSForm={id?:string;name:string;resident:boolean;height:string;photo:string|null;
   birthYear:string;sex:''|'female'|'male'|'other';weight:string;ecName:string;ecPhone:string};
 const emptyForm=(resident:boolean):HSForm=>({name:'',resident,height:'',photo:null,birthYear:'',sex:'',weight:'',ecName:'',ecPhone:''});
-function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void}){
+// SETTINGS_FREE_V1: with `only`, one part of setup is opened again from Settings and closed when done
+type SetupPart='place'|'people'|'consent'|'camera';
+function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>void;only?:SetupPart}){
   const owner=role!=='caregiver';
-  const STEPS=owner?['place','people','consent','watch','alerts','camera','meet','done']:['alerts','done'];   // HOMES_V1: place first
+  const STEPS=only?[only]:owner?['place','people','consent','watch','alerts','camera','meet','done']:['alerts','done'];   // HOMES_V1: place first
   const [step,setStep]=useState(0);
   const [people,setPeople]=useState<HSPerson[]>([]);
   const [units,setUnits]=useState<'us'|'metric'>('us');
@@ -1695,7 +1738,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
   },[url]);
   useEffect(()=>{
     load();
-    AsyncStorage.getItem(KEY).then(v=>{const n=parseInt(v||'0',10);if(n>0&&n<STEPS.length)setStep(n);}).catch(()=>{});
+    if(!only)AsyncStorage.getItem(KEY).then(v=>{const n=parseInt(v||'0',10);if(n>0&&n<STEPS.length)setStep(n);}).catch(()=>{});
     axios.get(`${cfg.gateway}/auth/profile`,{timeout:10000,headers:{'X-VIGIL-Key':cfg.token}}).then(r=>setMeName(r.data?.user?.name||'')).catch(()=>{});
     if(owner)axios.get(`${cfg.gateway}/auth/site/${cfg.siteId}/members`,{timeout:10000,headers:{'X-VIGIL-Key':cfg.token}})
       .then(r=>setCode(r.data?.setup_code||'')).catch(()=>{});
@@ -1710,7 +1753,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
     }})();
     return()=>{alive=false;};
   },[cur,url]);
-  const go=(n:number)=>{setErr(null);setStep(n);AsyncStorage.setItem(KEY,String(n)).catch(()=>{});};
+  const go=(n:number)=>{if(only){onDone();return;}setErr(null);setStep(n);AsyncStorage.setItem(KEY,String(n)).catch(()=>{});};
   const savePlace=async()=>{   // HOMES_V1
     const room=roomName.trim(),home=homeName.trim();
     if(!home){setErr('Name the home, for example Lals Home.');return;}
@@ -1733,7 +1776,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
   const next=()=>go(Math.min(step+1,STEPS.length-1));
   const back=()=>go(Math.max(step-1,0));
   const finish=async()=>{
-    await AsyncStorage.removeItem(KEY).catch(()=>{});
+    if(!only)await AsyncStorage.removeItem(KEY).catch(()=>{});
     if(owner)axios.post(`${cfg.gateway}/auth/home/${cfg.siteId}/sync`,{},{timeout:90000,headers:{'X-VIGIL-Key':cfg.token}}).catch(()=>{});   // HOMES_V1
     onDone();
   };
@@ -1763,7 +1806,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
       let id=form.id;
       if(id){
         await AX.post(`${url}/persons/${id}/identify`,{name:n,is_resident:form.resident},{timeout:10000});
-        if(h!=null)await AX.post(`${url}/persons/${id}/height`,{height_cm:h},{timeout:10000});
+        await AX.post(`${url}/persons/${id}/height`,{height_cm:h},{timeout:10000});
         if(form.resident)await AX.post(`${url}/persons/${id}/details`,details,{timeout:10000});
       }else{
         const r=await AX.post(`${url}/persons/new`,{name:n,is_resident:form.resident,height_cm:h,...details},{timeout:10000});
@@ -1785,7 +1828,8 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
         Alert.alert(a.length?`Added ${a.join(', ')}`:'Everyone is already here',a.length?'Check each one below and add anything missing.':'');}
       catch(e:any){setErr(e?.response?.data?.reason||'Could not copy. Check the internet connection.');}
       finally{setCopyBusy(false);}}}]);
-  const removePerson=(p:HSPerson)=>Alert.alert(`Remove ${p.name}?`,'VIGIL forgets them and everything measured about them.',[
+  const removePerson=(p:HSPerson)=>Alert.alert(`Remove ${p.name}?`,
+    (homeSitesOf(cfg.sites,cfg.siteId).length>1?`From ${site?.name||'this room'} only. The other rooms in this home keep them. `:'')+'VIGIL forgets them and everything measured about them here.',[
     {text:'Cancel',style:'cancel'},
     {text:'Remove',style:'destructive',onPress:async()=>{try{await AX.post(`${url}/persons/${p.id}/delete`,{},{timeout:10000});load();}catch(_e){setErr('Could not remove. Try again.');}}}]);
   const setConsent=async(p:HSPerson,v:boolean)=>{
@@ -1814,7 +1858,7 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
     <View style={{width:26,height:26,borderRadius:8,borderWidth:2,borderColor:on?C.green:C.muted,backgroundColor:on?C.green:'transparent',alignItems:'center',justifyContent:'center'}}>
       {on&&<Check color={'#000'} size={15}/>}</View>);
   const residents=people.filter(p=>p.resident);
-  const canNext=cur==='place'?(!!roomName.trim()&&!!homeName.trim()&&!busy)
+  const canNext=only&&only!=='place'?!form:cur==='place'?(!!roomName.trim()&&!!homeName.trim()&&!busy)
     :cur==='people'?(people.length>0&&residents.length>0&&!form)
     :cur==='consent'?people.every(p=>p.consent)
     :cur==='watch'?watch!==undefined:true;
@@ -2023,9 +2067,10 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
       <Modal visible={teach} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setTeach(false)}>
         {teach&&<TeachWhoScreen serverUrl={url} units={units} onClose={()=>{setTeach(false);next();}}/>}
       </Modal>
+      {!!only&&<SheetBar onClose={onDone}/>}
       <View style={{paddingHorizontal:20,paddingTop:12}}>
         <View style={{flexDirection:'row',gap:4}}>
-          {STEPS.map((_,i)=><View key={i} style={{flex:1,height:4,borderRadius:2,backgroundColor:i<=step?C.green:C.fill}}/>)}
+          {!only&&STEPS.map((_,i)=><View key={i} style={{flex:1,height:4,borderRadius:2,backgroundColor:i<=step?C.green:C.fill}}/>)}
         </View>
       </View>
       <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
@@ -2036,10 +2081,10 @@ function HomeSetup({cfg,role,onDone}:{cfg:CloudCfg;role:string;onDone:()=>void})
         <View style={{flexDirection:'row',gap:12,paddingHorizontal:20,paddingTop:8,paddingBottom:28}}>
           {step>0&&cur!=='done'&&<TouchableOpacity onPress={back} style={{flex:1,backgroundColor:C.fill,borderRadius:100,padding:17,alignItems:'center'}}>
             <Text style={{color:C.text,fontWeight:'700',fontSize:17}}>Back</Text></TouchableOpacity>}
-          <TouchableOpacity disabled={!canNext} onPress={cur==='done'?finish:cur==='place'?savePlace:next}
+          <TouchableOpacity disabled={!canNext} onPress={cur==='place'?savePlace:only||cur==='done'?finish:next}
             style={[s.btnPrimary,{flex:2,paddingVertical:17},!canNext&&{backgroundColor:C.fill,shadowOpacity:0}]}>
             <Text style={{color:canNext?'#000':C.muted,fontWeight:'700',fontSize:17}}>
-              {cur==='done'?'Open VIGIL':cur==='camera'?(frame?'Looks good':'Skip for now'):cur==='meet'?'Later':'Continue'}</Text>
+              {only?(cur==='place'?'Save':'Done'):cur==='done'?'Open VIGIL':cur==='camera'?(frame?'Looks good':'Skip for now'):cur==='meet'?'Later':'Continue'}</Text>
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
@@ -5339,6 +5384,34 @@ export default function App() {
   // a home is opened on the room last viewed there, so switching homes and back lands where you were
   const lastRoomRef=useRef<{[home:string]:string}>({});
   useEffect(()=>{const c=cloud?.sites.find(x=>x.id===cloud?.siteId);if(c)lastRoomRef.current[homeKey(c.home)||'cam:'+c.id]=c.id;},[cloud?.siteId]);
+  // SETTINGS_FREE_V1: any part of setup, opened again
+  const [setupPart,setSetupPart]=useState<{part:SetupPart;siteId:string;boxNext?:boolean}|null>(null);
+  const closePart=()=>{const p=setupPart;setSetupPart(null);refreshCloudSites();homeSyncRef.current?.();if(p?.boxNext)setTimeout(()=>setBoxAgain(true),500);};
+  const cameraAdded=(cfg:CloudCfg,role?:string)=>{      // a camera just added: which home, which room, then its box
+    enterCloud(cfg);
+    if((role||'owner')!=='owner')return;
+    AsyncStorage.setItem('vigil_place_asked_'+cfg.siteId,'1').catch(()=>{});
+    setTimeout(()=>setSetupPart({part:'place',siteId:cfg.siteId,boxNext:!cfg.sites.find(x=>x.id===cfg.siteId)?.online}),400);
+  };
+  // a camera that reached this account another way and has no home yet is asked about once
+  const looseId=cloud&&cloud.sites.length>1?cloud.sites.find(x=>!(x.home||'').trim())?.id:undefined;
+  useEffect(()=>{
+    if(!looseId||demoMode||showOnboarding||setupPart||boxAgain||showTeach)return;
+    let alive=true;const key='vigil_place_asked_'+looseId;
+    const t=setTimeout(async()=>{
+      try{
+        if(await AsyncStorage.getItem(key))return;
+        const c=cloudRef.current;if(!c)return;
+        const r=await AX.get(`${c.gateway}/auth/site/${looseId}/members`,{timeout:10000});
+        if(!alive||r.data?.my_role!=='owner')return;
+        await AsyncStorage.setItem(key,'1');
+        const nm=c.sites.find(x=>x.id===looseId)?.name||'This camera';
+        Alert.alert(`Which home is ${nm} in?`,'Add it to a home you already have, or make a new one. Cameras in the same home share people and alerts. You can change this any time in Settings, Camera.',[
+          {text:'Not now',style:'cancel'},{text:'Choose a home',onPress:()=>setSetupPart({part:'place',siteId:looseId})}]);
+      }catch(_e){}
+    },2500);
+    return()=>{alive=false;clearTimeout(t);};
+  },[looseId,demoMode,showOnboarding,!!setupPart,boxAgain,showTeach]);
   const pickHome=()=>{
     if(!cloud||homeList.length<2){setSwitcher(true);return;}
     const opts=[...homeList.map(h=>(h.sites.some(x=>x.id===cloud.siteId)?'\u2713 ':'')+h.label+(h.sites.length>1?` (${h.sites.length} rooms)`:'')),'Homes and rooms','Cancel'];
@@ -5559,8 +5632,7 @@ export default function App() {
           <Text style={{color:C.sub,fontSize:13}}>Manage homes and rooms</Text></TouchableOpacity>
         <Text style={[s.secHeader,{marginTop:14}]}>{cloud.sites.find(x=>x.id===cloud.siteId)?.name||'This room'}</Text>
       </>);})()}
-      {!!cloud&&!cloud.sites.length&&<AddCameraCard cfg={cloud} onAdded={(cfg,role)=>{enterCloud(cfg);   // ADD_THEN_SETUP_V1: a new camera goes straight to its box setup
-        if((role||'owner')==='owner'&&!cfg.sites.find(x=>x.id===cfg.siteId)?.online)setTimeout(()=>setBoxAgain(true),400);}}/>}
+      {!!cloud&&!cloud.sites.length&&<AddCameraCard cfg={cloud} onAdded={cameraAdded}/>}
 
       {setupStatus&&(setupStatus.camera_moved||setupStatus.needs_zones)&&!demoMode&&(
         <TouchableOpacity onPress={()=>setZoneEditor(true)}
@@ -6275,15 +6347,14 @@ export default function App() {
             <Text style={{color:C.blue,fontSize:15}}>Set up the box for {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'this camera'} (VIGIL-{cloud.siteId})</Text>
             <Text style={{color:C.muted,fontSize:12,marginTop:2}}>New Wi-Fi, new house, or a new camera. For another camera, tap it above first.</Text></TouchableOpacity>}
           <TouchableOpacity style={[s.btnPrimary,{marginTop:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}
-            onPress={()=>Alert.alert('Sign out of VIGIL Cloud?','The app will go back to your local VIGIL server.',[{text:'Cancel',style:'cancel'},{text:'Sign out',style:'destructive',onPress:()=>{disablePush(cloud).finally(()=>{AX.post(`${cloud.gateway}/auth/logout`).catch(()=>{});enterCloud(null);});}}])}>
+            onPress={()=>Alert.alert('Sign out of VIGIL Cloud?','The app will go back to your local VIGIL server.',[{text:'Cancel',style:'cancel'},{text:'Sign out',style:'destructive',onPress:()=>{AsyncStorage.removeItem('vigil_push_paused').catch(()=>{});disablePush(cloud).finally(()=>{AX.post(`${cloud.gateway}/auth/logout`).catch(()=>{});enterCloud(null);});}}])}>
             <Text style={[s.btnPrimaryTxt,{color:C.red}]}>Sign out</Text>
           </TouchableOpacity>
         </View>
       ):(
         <CloudSignIn startMode="signin" onSignedIn={cfg=>enterCloud(cfg)}/>
       )}
-      {cloud&&<AddCameraCard cfg={cloud} onAdded={(cfg,role)=>{enterCloud(cfg);   // ADD_THEN_SETUP_V1: a new camera goes straight to its box setup
-        if((role||'owner')==='owner'&&!cfg.sites.find(x=>x.id===cfg.siteId)?.online)setTimeout(()=>setBoxAgain(true),400);}}/>}
+      {cloud&&<AddCameraCard cfg={cloud} onAdded={cameraAdded}/>}
       {!cloud&&<Text style={[s.secHeader,{marginTop:20}]}>Local unit</Text>}
       {!cloud&&<>
       <View style={[s.card,{marginHorizontal:16,marginTop:16,alignItems:'center',paddingVertical:28}]}>
@@ -6324,6 +6395,24 @@ export default function App() {
           <Glyph name="chevron" color={C.muted} size={14}/>
         </TouchableOpacity>
       </>}
+      {!!cloud?.siteId&&!demoMode&&(()=>{   // SETTINGS_FREE_V1: every answer given in setup can be changed here
+        const x=cloud.sites.find(v=>v.id===cloud.siteId);
+        const rows:[string,string,()=>void][]=[
+          ['Home and room',`${(x?.home||'').trim()||'No home yet'}, ${x?.name||''}`,()=>setSetupPart({part:'place',siteId:cloud.siteId})],
+          ['People and their details','Add or remove people. Name, photo, height, age, weight, emergency contact',()=>setSetupPart({part:'people',siteId:cloud.siteId})],
+          ['Who has agreed','Change who knows about VIGIL and agrees to it',()=>setSetupPart({part:'consent',siteId:cloud.siteId})],
+          ['Privacy and camera details','Stick figures only, and who opened the video',()=>{if(x)setSiteEdit(x);}]];
+        return(<>
+          <Text style={s.secHeader}>Change your setup</Text>
+          <View style={s.settGrp}>
+            {rows.map(([t,d,f],i)=>(
+              <TouchableOpacity key={t} onPress={f} accessibilityRole="button" style={{flexDirection:'row',alignItems:'center',paddingHorizontal:16,paddingVertical:14,minHeight:44,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
+                <View style={{flex:1}}><Text style={{color:C.text,fontSize:16}}>{t}</Text>
+                  <Text style={{color:C.muted,fontSize:12,marginTop:3,lineHeight:17}}>{d}</Text></View>
+                <Glyph name="chevron" color={C.muted} size={14}/>
+              </TouchableOpacity>))}
+          </View>
+        </>);})()}
       <Text style={s.secHeader}>Camera status</Text>
       <View style={s.settGrp}>
         <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14}}>
@@ -6678,6 +6767,9 @@ export default function App() {
                           <Text style={{color:x.online===false?C.red:C.muted,fontSize:12,marginTop:2}}>{x.online===false?`Offline: check box VIGIL-${x.id} and its camera are plugged in`:x.online?'Watching':'Connecting...'}</Text>
                         </View>
                         {on&&<Text style={{color:C.green,fontSize:14,fontWeight:'700'}}>Viewing</Text>}
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Change the home or room of ${x.name}`} hitSlop={{top:10,bottom:10,left:10,right:10}} style={{minHeight:44,justifyContent:'center',paddingLeft:14}}
+                          onPress={()=>{setSwitcher(false);setTimeout(()=>setSetupPart({part:'place',siteId:x.id}),500);}}>
+                          <Text style={{color:C.blue,fontSize:15}}>Change</Text></TouchableOpacity>
                       </TouchableOpacity>);})}
                   </View>);
               })}
@@ -6687,6 +6779,9 @@ export default function App() {
             </TouchableOpacity>
           </View>
         </View>
+      </Modal>
+      <Modal visible={!!setupPart} animationType="slide" presentationStyle="pageSheet" onRequestClose={closePart}>
+        {setupPart&&cloud&&<HomeSetup key={setupPart.part+setupPart.siteId} cfg={{...cloud,siteId:setupPart.siteId}} role="owner" only={setupPart.part} onDone={closePart}/>}
       </Modal>
       {siteEdit&&cloud&&<SiteEditSheet cfg={cloud} site={siteEdit} onClose={()=>setSiteEdit(null)}
         onSaved={sites=>{const c2={...cloud,sites};setCloud(c2);AsyncStorage.setItem(SK_CLOUD,JSON.stringify(c2)).catch(()=>{});}}/>}

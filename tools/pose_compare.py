@@ -6,6 +6,7 @@
     python3 ~/VIGIL/tools/pose_compare.py                # today's model vs its engine vs YOLO26 n and s
     python3 ~/VIGIL/tools/pose_compare.py A.pt B.engine  # any models, the first is the baseline
     python3 ~/VIGIL/tools/pose_compare.py --tracker ~/VIGIL/jetson-backend/vigil_botsort.yaml
+    python3 ~/VIGIL/tools/pose_compare.py --speed        # speed only: needs no clips and nobody on camera
     python3 ~/VIGIL/tools/pose_compare.py --imgsz 384,640   # a 16:9 input (about 40% less work)
 
 For every clip, each model finds people and their 17 body points, ByteTrack follows them (the same
@@ -129,7 +130,38 @@ def arg(flag, default=None):
     return default
 
 
+def speed(models, n=200):
+    """PRELAB_V1: how fast each model runs here and whether each tracker works with it. Needs no clips and no one
+    in front of the camera: it uses a sample photo with people. The camera service keeps running, as it would."""
+    import cv2
+    import ultralytics
+    from ultralytics import YOLO
+    im = cv2.resize(cv2.imread(os.path.join(os.path.dirname(ultralytics.__file__), "assets", "bus.jpg")), (1280, 720))
+    print("%-28s %-10s %-8s %-8s %-10s %s" % ("model", "tracker", "p50 ms", "p95 ms", "people", "fits 12 fps"))
+    worked = 0
+    for m in models:
+        for cfg in ("vigil_bytetrack.yaml", "vigil_botsort.yaml"):
+            path = os.path.join(HERE, "..", "jetson-backend", cfg)
+            try:
+                model, ms, seen = YOLO(m, task="pose"), [], 0
+                for i in range(n):
+                    t0 = time.time()
+                    r = model.track(im, persist=True, tracker=path, verbose=False)[0]
+                    if i >= 20:                                  # after warm-up
+                        ms.append((time.time() - t0) * 1000.0)
+                    seen = max(seen, len(r.boxes))
+                print("%-28s %-10s %-8.1f %-8.1f %-10d %s" % (os.path.basename(m)[:28], cfg[6:-5], pct(ms, 50), pct(ms, 95),
+                                                            seen, "yes" if pct(ms, 95) <= 1000.0 / 12 else "NO"), flush=True)
+                worked += 1
+            except Exception as e:
+                print("%-28s %-10s could not run: %s" % (os.path.basename(m)[:28], cfg[6:-5], str(e)[:120]), flush=True)
+    return worked
+
+
 def main():
+    if "--speed" in sys.argv:
+        sys.argv.remove("--speed")
+        sys.exit(0 if speed(sys.argv[1:] or default_models()) else 1)
     tracker = arg("--tracker")
     imgsz = arg("--imgsz")
     if imgsz:

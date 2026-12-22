@@ -1488,7 +1488,10 @@ def _person_details(data):
     for k in ("emergency_name", "relationship"):
         if data.get(k) not in (None,):
             out[k] = str(data[k]).strip()[:60] or None
-    if data.get("emergency_phone") not in (None,):
+    for k in ("birth_year", "sex", "weight_kg", "emergency_name", "relationship", "emergency_phone"):
+        if k in data and data[k] in (None, ""):
+            out[k] = None                                # SETTINGS_FREE_V1: anything entered can be cleared again
+    if data.get("emergency_phone") not in (None, ""):
         ph = "".join(ch for ch in str(data["emergency_phone"]) if ch.isdigit() or ch in "+ -()")
         out["emergency_phone"] = ph.strip()[:24] or None
     return out, None

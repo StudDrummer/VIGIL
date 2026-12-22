@@ -234,10 +234,34 @@ def test_problem_reports_and_fleet_digest():
     assert wait_mail(n + 1) and "need a look" in MAIL[-1][1]
 
 
+def test_change_email():
+    """SETTINGS_FREE_V1: password first, a code to the new address, the old one keeps working until then."""
+    c = gw.app.test_client()
+    import re
+    tok = c.post("/auth/signup", json={"email": "old@x.test", "password": "longenough1", "name": "Olga"}).get_json()["token"]
+    c.post("/auth/signup", json={"email": "taken@x.test", "password": "longenough1", "name": "Tom"})
+    h = {"X-VIGIL-Key": tok}
+    assert c.post("/auth/email", json={"email": "new@x.test", "password": "wrong"}, headers=h).status_code == 403
+    assert c.post("/auth/email", json={"email": "taken@x.test", "password": "longenough1"}, headers=h).status_code == 409
+    assert c.post("/auth/email", json={"email": "nope", "password": "longenough1"}, headers=h).status_code == 400
+    n = len(MAIL)
+    assert c.post("/auth/email", json={"email": "New@x.test", "password": "longenough1"}, headers=h).status_code == 200
+    assert wait_mail(n + 1)
+    code = next(m for m in (re.search(r"\b(\d{6})\b", str(x)) for x in MAIL[n:]) if m).group(1)
+    assert c.get("/auth/profile", headers=h).get_json()["user"]["email"] == "old@x.test"      # nothing moved yet
+    assert c.post("/auth/email", json={"code": "000000" if code != "000000" else "111111"}, headers=h).status_code == 400
+    r = c.post("/auth/email", json={"code": code}, headers=h).get_json()
+    assert r["user"]["email"] == "new@x.test" and r["user"]["email_verified"], r
+    assert c.post("/auth/email", json={"code": code}, headers=h).status_code == 400           # once only
+    assert c.post("/auth/login", json={"email": "new@x.test", "password": "longenough1"}).status_code == 200
+    assert c.post("/auth/login", json={"email": "old@x.test", "password": "longenough1"}).status_code != 200
+
+
 if __name__ == "__main__":
     test_everything()
     test_members_and_account_deletion()
     test_relay_reports_setup_progress()
     test_problem_reports_and_fleet_digest()
+    test_change_email()
     print("ok: %d emails sent" % len(MAIL))
     smtp.stop()

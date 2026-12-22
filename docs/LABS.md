@@ -6,6 +6,17 @@ reattach with `tmux attach -t lab`). First update the Jetson so it has these too
 
 Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 
+## Part A: nobody in front of the camera (PRELAB_V1)
+
+`bash ~/VIGIL/tools/prelab.sh` does all of this in one go, 30-60 minutes unattended, and ends with a list of OK and
+FIX lines saved to `~/vigil_prelab.txt`: Jetson and disk check, camera service check, both labs' ready checks, the
+TensorRT engines (step 6 below), and the speed of every model with both trackers. Then, overnight or while everyone is
+out: `python3 ~/VIGIL/tests/fall_lab.py --soak 480` (step 9). Fall alerts from this camera do not reach phones during it.
+
+## Part B: in front of the camera
+
+Steps 2-5. Steps 7 and 8 then run unattended on the clips. The numbers below are the full reference.
+
 | # | Command (Jetson) | Time | Decides |
 |---|---|---|---|
 | 1 | `python3 ~/VIGIL/tests/fall_lab.py --check` | 1 min | Nothing runs until every line says OK. Also prints the Jetson's temperature |

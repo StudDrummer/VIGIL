@@ -107,6 +107,9 @@ def init_db():
     CREATE TABLE IF NOT EXISTS home_links (
         site_id TEXT NOT NULL, person_id TEXT NOT NULL, key TEXT NOT NULL, name TEXT,
         PRIMARY KEY (site_id, person_id));
+    CREATE TABLE IF NOT EXISTS email_change (
+        user_id INTEGER PRIMARY KEY, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires REAL NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS home_seen (
         site_id TEXT NOT NULL, person_id TEXT NOT NULL, field TEXT NOT NULL, h TEXT NOT NULL,
         PRIMARY KEY (site_id, person_id, field));
@@ -588,6 +591,55 @@ def change_password():
     return jsonify({"status": "ok"})
 
 
+# SETTINGS_FREE_V1: the sign-in email can be changed. Alerts keep going to the old address until the new one is
+# confirmed with a code, so a typing mistake never cuts someone off from fall alerts.
+@app.route("/auth/email", methods=["POST"])
+@require_user
+def change_email():
+    body = request.get_json(silent=True) or {}
+    u = db().execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
+    key = "email|%s" % g.user_id
+    if body.get("code"):
+        r = db().execute("SELECT * FROM email_change WHERE user_id=?", (g.user_id,)).fetchone()
+        if not r or r["expires"] < time.time() or r["tries"] >= 5:
+            return jsonify({"status": "error", "reason": "that code has expired; start again"}), 400
+        if not secrets.compare_digest(r["code_hash"], _h(_re.sub(r"[^0-9]", "", str(body["code"])))):
+            db().execute("UPDATE email_change SET tries=tries+1 WHERE user_id=?", (g.user_id,))
+            db().commit()
+            return jsonify({"status": "error", "reason": "that code is not right"}), 400
+        if db().execute("SELECT 1 FROM users WHERE email=? AND id<>?", (r["email"], g.user_id)).fetchone():
+            return jsonify({"status": "error", "reason": "another account uses that email"}), 409
+        db().execute("UPDATE users SET email=?, email_verified=1 WHERE id=?", (r["email"], g.user_id))
+        db().execute("DELETE FROM email_change WHERE user_id=?", (g.user_id,))
+        db().commit()
+        audit("email_changed")
+        send_email(u["email"], "Your VIGIL email was changed",
+                   "Your VIGIL account now uses %s. Alerts and sign-in use that address.\n\n"
+                   "If this was not you, write to hello@vigilhealth.me straight away.\n\n- VIGIL" % r["email"])
+        u = db().execute("SELECT * FROM users WHERE id=?", (g.user_id,)).fetchone()
+        return jsonify({"status": "ok", "user": _user_json(u)})
+    if _too_many_fails(key):
+        return jsonify({"status": "error", "reason": "too many tries, wait 15 minutes"}), 429
+    db().execute("INSERT INTO login_fail VALUES (?,?)", (key, time.time()))
+    db().commit()
+    if not check_password_hash(u["pw_hash"], str(body.get("password") or "")):
+        return jsonify({"status": "error", "reason": "that password is not right"}), 403
+    new = str(body.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(new):
+        return jsonify({"status": "error", "reason": "please enter a valid email address"}), 400
+    if db().execute("SELECT 1 FROM users WHERE email=?", (new,)).fetchone():
+        return jsonify({"status": "error", "reason": "another account uses that email" if new != u["email"] else "that is already your email"}), 409
+    if not email_enabled():
+        return jsonify({"status": "error", "reason": "email is not set up on this VIGIL server yet"}), 503
+    code = "%06d" % secrets.randbelow(1000000)
+    db().execute("INSERT OR REPLACE INTO email_change VALUES (?,?,?,?,0)", (g.user_id, new, _h(code), time.time() + 3600))
+    db().commit()
+    send_email(new, "Your VIGIL code: %s" % code,
+               "Your code to use this address with VIGIL is %s\n\nType it in the VIGIL app within an hour. "
+               "If you did not ask for this, ignore this email.\n\n- VIGIL" % code)
+    return jsonify({"status": "ok", "sent": new})
+
+
 # MEMBERS_V1: who can see a camera, and removing them.
 def _role(site_id, user_id=None):
     r = db().execute("SELECT role FROM grants WHERE user_id=? AND site_id=?",
@@ -963,7 +1015,6 @@ def _ask_sites(ids, path, timeout=8):
 # held at the last pass is where someone changed it, and that change goes to the other rooms.
 _DETAILS = ("birth_year", "sex", "weight_kg", "emergency_name", "emergency_phone", "relationship")
 _SYNC_FIELDS = ("photo", "height_cm", "resident", "consent", "away") + _DETAILS
-_NO_CLEAR = ("birth_year", "sex", "weight_kg")          # a camera cannot blank these, so a blank never wins
 
 
 def _field(p, f):
@@ -1018,7 +1069,7 @@ def _sync_profiles(c, members, people, ids):
         rec = {m: people[m[0]][m[1]] for m in live}
         for f in _SYNC_FIELDS:
             now = {m: _fh(_field(rec[m], f)) for m in live}
-            usable = [m for m in live if not (f in _NO_CLEAR and _field(rec[m], f) is None)]
+            usable = live
             changed = [m for m in usable if seen.get(m + (f,)) not in (None, now[m])]
             holders = [m for m in usable if now[m] == value.get(f)]
             if changed:

@@ -36,6 +36,7 @@ const mockReply = (method: string, url: string): any => {
     {name: 'Shivani', is_resident: true, last_seen_at: new Date().toISOString(), last_room: 'Kitchen', last_site_id: 'home02'},
     {name: 'Dad', is_resident: false, last_seen_at: null, last_room: null, last_site_id: null}]};
   if (url.endsWith('/overview')) return {rooms: mockSites().map(s => ({...s, unseen: 0, unseen_falls: 0, person_present: false}))};
+  if (url.endsWith('/members')) return {my_role: 'owner', members: []};
   if (url.endsWith('/health')) return {status: 'ok'};
   if (url.endsWith('/persons')) return [{id: url.includes('home01') ? 'a1' : 'b7', name: 'Shivani', is_resident: 1}];
   if (url.endsWith('/rooms') || url.endsWith('/persons/alerts')) return [];
@@ -115,5 +116,40 @@ it('puts cameras that have no home into one home in one step', async () => {
   calls.length = 0;
   await press(tree, 'Put all 3 in one home');
   for (const id of ['home01', 'home02', 'home03']) expect(calls).toContain(`POST https://gw.test/auth/site/${id}/settings`);
+  await act(async () => { tree.unmount(); });
+});
+
+it('asks which home a new camera is in, and lets every setup answer be changed later', async () => {
+  mockNet.loose = false;
+  SITES[2].home = '';                                              // a third camera, not in a home yet
+  const RN = require('react-native');
+  const asked: any[] = [];
+  RN.Alert.alert = (t: string, _m: string, b: any[]) => { asked.push([t, b]); };
+  store['@vigil_cloud_v1'] = JSON.stringify({gateway: 'https://gw.test', token: 't', email: 'e', siteId: 'home01', sites: mockSites()});
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App />); });
+  await run(8000);
+  const q = asked.filter(x => x[0] === 'Which home is Bedroom in?');
+  expect(q).toHaveLength(1);
+  await act(async () => { q[0][1].find((b: any) => b.text === 'Choose a home').onPress(); });
+  await run(1000);
+  expect(text(tree.toJSON())).toContain('Where is this camera?');
+  expect(text(tree.toJSON())).toContain('Lals Home');              // the home they already have is offered
+  const field = tree.root.findAll((n: any) => n.props.accessibilityLabel === 'Home name' && n.props.onChangeText)[0];
+  await act(async () => { field.props.onChangeText('Lals Home'); });
+  expect(text(tree.toJSON())).toContain('Joins Living room, Kitchen in Lals Home');
+  calls.length = 0;
+  await press(tree, 'Save');
+  expect(calls).toContain('POST https://gw.test/auth/site/home03/settings');
+  expect(text(tree.toJSON())).not.toContain('Where is this camera?');
+
+  await press(tree, 'Settings');
+  await press(tree, 'Camera');
+  for (const t of ['Home and room', 'People and their details', 'Who has agreed', 'Privacy and camera details'])
+    expect(text(tree.toJSON())).toContain(t);
+  await press(tree, 'People and their details');
+  expect(text(tree.toJSON())).toContain('Who lives here?');
+  await press(tree, 'Done');
+  expect(text(tree.toJSON())).not.toContain('Who lives here?');
   await act(async () => { tree.unmount(); });
 });

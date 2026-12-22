@@ -50,6 +50,12 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
   minutes over rooms. App: the chosen person stays chosen between rooms, one step to join cameras into a home.
   MUST ship together with the privacy page change (branch home-sharing in the website repo).
 
+- SETTINGS_FREE_V1 (main, app build 22; its gateway and server parts not shipped): Settings, Camera, "Change your setup"
+  reopens each part of setup (home and room, people and details, consent, privacy); a new camera asks which home it is
+  in; details can be blanked; phone alerts can be turned off per phone; password and email can be changed (/auth/email,
+  code to the new address). Deliberate limits: a camera always keeps one owner. HOME_SYNC_V2 shipped 449181a with the
+  privacy page. PRELAB_V1: tools/prelab.sh runs every lab step that needs nobody on camera.
+
 ## Decisions
 - Dark only (night use beside a sleeping person); Increase Contrast handled by token contrast >= 4.5:1.
 - Native navigation (react-native-screens native stack and tabs) is a separate branch after the labs:
