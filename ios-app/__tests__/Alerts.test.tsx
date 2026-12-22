@@ -24,9 +24,11 @@ const mockAlerts = [
   {id: 8, alert_type: 'health_signal', detected_at: new Date().toISOString(), seen: 0, site_id: 'home01', room: 'Living room', key: 'home01:8',
     payload: {metric: 'Longest still period', day: '2026-12-21', value: 95, baseline: 40, unit: 'min', z_score: 3.1, who: 'Everyone at home', message: 'x'}},
 ];
-const mockNet = {ackFails: false};
+const mockNet = {ackFails: false, newPerson: false, saveFails: false};
 const mockReply = (url: string): any => {
   if (url.endsWith('/ack') && mockNet.ackFails) throw new Error('Network Error');
+  if (/\/(identify|merge)$/.test(url) && mockNet.saveFails) throw new Error('Network Error');
+  if (url.endsWith('/persons/alerts') && mockNet.newPerson) return [{id: 3, alert_type: 'new_person', room_id: 'room_1', person_ids: ['new1'], resolved: 0, created_at: ''}];
   if (url.endsWith('/auth/me')) return {sites: mockSites(), user: {}};
   if (url.includes('/auth/home/') && url.endsWith('/alerts')) return {status: 'ok', home: 'Lals Home', alerts: mockAlerts,
     rooms: [{id: 'home01', name: 'Living room', ok: true}]};
@@ -47,7 +49,7 @@ jest.mock('axios', () => {
   c.create = () => c;
   return {__esModule: true, default: c};
 });
-import {AccessibilityInfo} from 'react-native';
+import {AccessibilityInfo, Alert} from 'react-native';
 (AccessibilityInfo as any).isReduceMotionEnabled = async () => false;
 (globalThis as any).XMLHttpRequest = class { open() {} send() {} abort() {} setRequestHeader() {} };
 const A = require('../App');
@@ -136,4 +138,32 @@ it('says so when a tap on a fall did not reach VIGIL, and keeps the fall open', 
   await run(1000);
   expect(text(tree.toJSON())).not.toContain('Someone may have fallen');
   await act(async () => { tree.unmount(); });
+});
+
+it('keeps the "Who is this?" sheet open and says so when a name could not be saved', async () => {
+  const said: string[] = [];
+  const spy = jest.spyOn(Alert, 'alert').mockImplementation((title: any) => { said.push(title); });
+  let tree: any;
+  Object.assign(mockNet, {newPerson: true, saveFails: true});
+  await act(async () => { tree = renderer.create(<App />); });
+  await run(14000);
+  if (!text(tree.toJSON()).includes('New person detected')) await press(tree, 'Not now').catch(() => {});
+  await run(8000);
+  expect(text(tree.toJSON())).toContain('New person detected');
+  await press(tree, 'Same as Shivani');
+  expect(said).toEqual(['Not saved yet']);
+  expect(text(tree.toJSON())).toContain('New person detected');
+  const visitor = async () => {   // people chips can also read "Visitor": take the button in the sheet, next to "Not now"
+    const row = tree.root.findAll((n: any) => typeof n.type === 'string' && n.type === 'View').filter((n: any) => /^Visitor\s*Not now$/.test(n.findAll((x: any) => x.type === 'Text').map((x: any) => text(x.props.children)).join(' ').trim())).pop();
+    await act(async () => { row.findAll((n: any) => typeof n.props.onPress === 'function')[0].props.onPress(); });
+    await run(1000);
+  };
+  await visitor();
+  expect(said).toEqual(['Not saved yet', 'Not saved yet']);
+  expect(text(tree.toJSON())).toContain('New person detected');
+  Object.assign(mockNet, {newPerson: false, saveFails: false});
+  await visitor();
+  expect(text(tree.toJSON())).not.toContain('New person detected');
+  await act(async () => { tree.unmount(); });
+  spy.mockRestore();
 });

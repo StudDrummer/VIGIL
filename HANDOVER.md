@@ -19,8 +19,12 @@ App:
 - ALERT_DETAILS_V1: "Details" showed raw fields (hip_drop_pct, z_score). Now plain lines.
 - ACK_FAIL_V1: a failed "I am checking on them" was silent. Now it says so and the fall stays open.
 - PLAIN_ERROR_V1: no status codes or library messages on screen. TAP_AREA_V1: small text buttons get 44 pt.
-- WALK_TREND_V1: last 2 weeks of walking speed against the 4 weeks that ended a month ago, because a rolling
-  30-day "usual" moves along with a slow decline and hides it. Descriptive only, never a fall prediction.
+- WALK_TREND_V1: last 2 weeks of steps per minute against the 4 weeks that ended a month ago, because a rolling
+  30-day "usual" moves along with a slow decline and hides it. Uses step rate, not speed: speed is step rate times a
+  step length taken from height, so it cannot see shorter steps and a corrected height would look like a change.
+  Descriptive only, never a fall prediction. Real walking speed waits for floor calibration (docs/LABS.md).
+- SAVE_FAIL_V1: naming, merging or editing a person, and whose watch it is, failed silently. Now they say so and
+  the "Who is this?" sheet keeps what was typed.
 - LOCAL_DAY_V1: "last 7 days" used UTC days on a person's page (one day short every evening in Seattle).
 - Plain words on Settings, Trends and Insights; unused code removed; tests/Alerts, WalkTrend, and the template
   App test, which had never been able to run. CI runs all of ios-app/__tests__.

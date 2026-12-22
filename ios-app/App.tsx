@@ -1869,7 +1869,7 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
         watchEnabled:!!pid,weightKg:'',age:'',units};
       await AsyncStorage.setItem(SK_PROFILE,JSON.stringify(profile));
       AX.post(`${url}/config`,{resident_name:res?.name??'',resident_height_cm:res?.height_cm??170,units,has_apple_watch:pid?1:0},{timeout:10000}).catch(()=>{});
-      AX.post(`${url}/config/watch-owner`,{person_id:pid},{timeout:10000}).catch(()=>{});
+      AX.post(`${url}/config/watch-owner`,{person_id:pid},{timeout:10000}).catch(e=>setErr(`Whose watch it is was not saved. ${plainError(e)}`));   // SAVE_FAIL_V1
     }catch(_e){}
   };
   const inp={color:C.text,fontSize:17,paddingHorizontal:14,paddingVertical:14,backgroundColor:C.bg,borderRadius:10,borderWidth:1,borderColor:C.border,marginTop:8};
@@ -3043,14 +3043,15 @@ const BL_MIN_DAYS=5;
 export const localDay=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const blMedian=(a:number[])=>{const b=[...a].sort((x,y)=>x-y);const n=b.length;return n%2?b[(n-1)/2]:(b[n/2-1]+b[n/2])/2;};
 // WALK_TREND_V1: a slow change over weeks. "Usual" is the last 30 days and moves along with a slow decline, so
-// this compares the last 2 weeks with the 4 weeks that ended a month ago. A change counts only when it is at least
-// 5 cm/s (the smallest walking-speed change studies treat as meaningful) and clearly larger than the person's own
-// day-to-day spread. It describes; it never predicts a fall.
-const WT_MIN_DAYS=5, WT_MIN_CHANGE=0.05;
-export function walkTrend(days:{date:string;avg_speed?:number|null}[],now=new Date()){
+// this compares the last 2 weeks with the 4 weeks that ended a month ago. It uses steps per minute, the part of
+// walking VIGIL really measures: its speed is step rate times a step length taken from the person's height, so it
+// cannot see shorter steps, and a corrected height would look like a change. A change counts only when it is at
+// least 5 steps a minute and clearly larger than the day-to-day spread. It describes; it never predicts a fall.
+const WT_MIN_DAYS=5, WT_MIN_CHANGE=5;
+export function walkTrend(days:{date:string;avg_cadence?:number|null}[],now=new Date()){
   const ago=(n:number)=>localDay(new Date(now.getFullYear(),now.getMonth(),now.getDate()-n,12));
-  const pts=days.filter(d=>/^\d{4}-\d\d-\d\d$/.test(d.date)&&typeof d.avg_speed==='number'&&isFinite(d.avg_speed)&&d.avg_speed>0);
-  const pick=(from:number,to:number)=>pts.filter(d=>d.date>ago(from)&&d.date<=ago(to)).map(d=>d.avg_speed as number);
+  const pts=days.filter(d=>/^\d{4}-\d\d-\d\d$/.test(d.date)&&typeof d.avg_cadence==='number'&&isFinite(d.avg_cadence)&&d.avg_cadence>0);
+  const pick=(from:number,to:number)=>pts.filter(d=>d.date>ago(from)&&d.date<=ago(to)).map(d=>d.avg_cadence as number);
   const recent=pick(14,0), earlier=pick(56,28);
   const base={recentDays:recent.length,earlierDays:earlier.length};
   if(recent.length<WT_MIN_DAYS||earlier.length<WT_MIN_DAYS)return{status:'learning' as const,before:null,now:null,...base};
@@ -3063,13 +3064,14 @@ export function walkTrend(days:{date:string;avg_speed?:number|null}[],now=new Da
 function WalkTrendCard({name,days,onlyIfChanged}:{name:string;days:PersonTrendDay[];onlyIfChanged?:boolean}){
   const t=walkTrend(days);
   if(onlyIfChanged&&t.status!=='slower')return null;
-  const was=t.before?.toFixed(2), is=t.now?.toFixed(2);
-  const head=t.status==='learning'?'Still learning':t.status==='steady'?'About the same':t.status==='slower'?'Slower than before':'Faster than before';
+  const was=t.before!=null?Math.round(t.before):null, is=t.now!=null?Math.round(t.now):null;
+  const both=`${name} took about ${was} steps a minute a month or two ago and ${is} in the last 2 weeks.`;
+  const head=t.status==='learning'?'Still learning':t.status==='steady'?'About the same':t.status==='slower'?'Slower steps than before':'Quicker steps than before';
   const body=t.status==='learning'
-    ?`This compares the last 2 weeks with a month earlier. It needs ${WT_MIN_DAYS} days of walking in each. So far: ${Math.min(t.recentDays,14)} recent, ${t.earlierDays} earlier.`
-    :t.status==='steady'?`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks. The difference is within their normal day to day.`
-    :t.status==='slower'?`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks. A slow change is easy to miss from one day to the next. It is worth asking how they feel and telling their doctor.`
-    :`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks.`;
+    ?`This compares the last 2 weeks with a month earlier. It needs ${WT_MIN_DAYS} days of walking in each. So far: ${t.recentDays} recent, ${t.earlierDays} earlier.`
+    :t.status==='steady'?`${both} The difference is within their normal day to day.`
+    :t.status==='slower'?`${both} A slow change is easy to miss from one day to the next. It is worth asking how they feel and telling their doctor.`
+    :both;
   return(
     <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:16,padding:16}}>
       <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
@@ -3078,7 +3080,7 @@ function WalkTrendCard({name,days,onlyIfChanged}:{name:string;days:PersonTrendDa
       </View>
       <Text style={{color:C.text,fontSize:18,fontWeight:'700',marginTop:8}}>{head}</Text>
       <Text style={{color:C.sub,fontSize:13,lineHeight:19,marginTop:6}}>{body}</Text>
-      {t.status!=='learning'&&<Text style={{color:C.muted,fontSize:12,lineHeight:17,marginTop:8}}>Only for this camera. If the camera was moved in that time, the two numbers cannot be compared.</Text>}
+      {t.status!=='learning'&&<Text style={{color:C.muted,fontSize:12,lineHeight:17,marginTop:8}}>From how quickly they step, in this room only. VIGIL cannot tell yet if their steps get shorter.</Text>}
     </View>);
 }
 function blEvaluate(m:BLMeasure){
@@ -4174,7 +4176,7 @@ const DEMO_PTRENDS:PersonTrendDay[] = Array.from({length:60},(_,i):PersonTrendDa
   return {
     date: demoDate(59-i),
     avg_speed: +(w(1.14,0.04)-drift).toFixed(2),
-    avg_cadence: +(w(95.7,2.6)-drift*40).toFixed(1),
+    avg_cadence: +(w(95.7,2.6)-(i>=46?6:0)-(i>=56?i-55:0)*0.7).toFixed(1),
     avg_posture: w(43.7,3.2),
     avg_asymmetry: +(w(4.6,0.6)+drift*8).toFixed(1),
     samples: Math.round(w(180,25)),
@@ -4708,6 +4710,7 @@ export default function App() {
       fetchPersons();
     }catch(e:any){
       log('ERROR',`Merge failed: ${e?.message??String(e)}`);
+      Alert.alert('Not saved yet',plainError(e));     // SAVE_FAIL_V1: an alert, because a toast is hidden behind an open sheet
     }
     // fetchPersons and log are declared further down the component. Naming
     // them here would read them in the temporal dead zone. Both are stable
@@ -5039,7 +5042,7 @@ export default function App() {
     try{
       await AX.post(`${url()}/persons/${p.id}/identify`,{name,is_resident:isRes},{timeout:8000});
       homeSyncRef.current?.();                     // HOMES_V1: a rename follows to every room
-    }catch(e:any){log('ERROR',`Edit person: ${e?.message}`);}
+    }catch(e:any){log('ERROR',`Edit person: ${e?.message}`);haptic('error');toast('Not saved yet',{detail:plainError(e),ms:6000});}   // SAVE_FAIL_V1
     fetchPersons();
   },[fetchPersons,log]);
   // DELETE_PERSON_APP
@@ -5107,8 +5110,8 @@ export default function App() {
   const identifyPerson=useCallback(async(personId:string,name:string,isRes:boolean,alertId?:number)=>{
     try{
       await AX.post(`${url()}/persons/${personId}/identify`,{name,is_resident:isRes});
-      if(alertId){await AX.post(`${url()}/persons/alerts/${alertId}/resolve`,{});}
-    }catch(e:any){log('ERROR',`Identify: ${e?.message}`);}
+    }catch(e:any){log('ERROR',`Identify: ${e?.message}`);Alert.alert('Not saved yet',plainError(e));return;}   // SAVE_FAIL_V1: the sheet and the typed name stay
+    if(alertId)await AX.post(`${url()}/persons/alerts/${alertId}/resolve`,{}).catch(()=>{});
     setShowPersonModal(false);
     setPendingPersonAlert(null);
     setNewPersonName('');
