@@ -47,6 +47,23 @@ def test_backup():
     assert skipped and "vigil.db" in skipped[0], skipped
 
 
+def test_needs_root():
+    """BACKUP_ROOT_V1: databases the containers own must be copied, not skipped."""
+    root = tempfile.mkdtemp()
+    os.makedirs(os.path.join(root, "data/sites/home01"))
+    p = os.path.join(root, "data/sites/home01/vigil.db")
+    open(p, "w").close()
+    real = os.access
+    try:
+        assert not backup.needs_root(root)
+        os.access = lambda q, m: q != p
+        assert backup.needs_root(root), "a database this account cannot write"
+        os.access = lambda q, m: q != os.path.dirname(p)
+        assert backup.needs_root(root), "a folder this account cannot write"
+    finally:
+        os.access = real
+
+
 def test_disk():
     tmp = tempfile.mkdtemp()
     os.makedirs(os.path.join(tmp, "config"))
@@ -74,5 +91,6 @@ def test_disk():
 
 if __name__ == "__main__":
     test_backup()
+    test_needs_root()
     test_disk()
     print("ok")

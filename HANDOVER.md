@@ -42,6 +42,11 @@ App:
 Cloud:
 - RESPONDER_V1: when someone taps "I am checking on them" or says how a fall turned out, everyone else on that
   camera gets a push, without names (the website promises that). tests/test_responder.py.
+- BACKUP_ROOT_V1 (main, not shipped): the first real backup skipped both cameras' databases (owned by the
+  containers). backup.py now runs itself with sudo when it needs to.
+- Lab results 2026-12-22, Jetson: overnight 480 min, 0 false alerts, GPU max 50.6 C, no throttling. Speed p95 (limit
+  83 ms), today's tracker: yolov8n .pt 47.6, yolov8n engine 41.0, yolo26n engine 38.9, yolo26s engine 44.8. BoT-SORT with
+  any engine is about 105-110 (it loads a second model, yolo26n-cls), so it is out with engines; with the .pt it is 53.0.
 - DISK_WATCH_V1: disk use of the cloud server is in the daily email. BACKUP_V1: cloud/backup.py, by hand only.
 
 ### Before that

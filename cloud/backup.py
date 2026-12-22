@@ -36,6 +36,17 @@ def is_db(path):
         return False
 
 
+def needs_root(root=HERE):
+    """BACKUP_ROOT_V1: the camera containers own their databases, and SQLite must be able to write next to a
+    database that is in use even to read it. Without that the databases themselves were left out of the copy."""
+    for base, _dirs, files in os.walk(os.path.join(root, "data"), onerror=lambda e: None):
+        for f in files:
+            p = os.path.join(base, f)
+            if f.endswith(".db") and not (os.access(p, os.W_OK) and os.access(base, os.W_OK)):
+                return True
+    return False
+
+
 def make(root=HERE, dest=None, keep=7, now=None):
     dest = dest or os.path.expanduser("~/vigil-backups")
     os.makedirs(dest, mode=0o700, exist_ok=True)
@@ -102,6 +113,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check")
     a = ap.parse_args()
+    if not a.check and os.geteuid() != 0 and needs_root():
+        os.execvp("sudo", ["sudo", "env", "HOME=" + os.path.expanduser("~"), sys.executable, os.path.abspath(__file__)])
     path = a.check
     if not path:
         path, n, skipped = make()
