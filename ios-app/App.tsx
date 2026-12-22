@@ -4117,12 +4117,12 @@ const DEMO_HISTORY:DailySummary[] = Array.from({length:14},(_,i):DailySummary=>{
 });
 
 const DEMO_ALERTS:AlertEntry[] = [
-  { id:3, alert_type:'bed_exit', detected_at:demoIso(9), created_at:demoIso(9), seen:1,
-    payload:{rested_min:142, hour:2,
-             message:'Got up during the night after resting about 142 minutes'} },
   { id:2, alert_type:'fall', detected_at:demoIso(3), created_at:demoIso(3), seen:0,
     payload:{hip_drop_pct:1.0,torso_angle:78.4,aspect:3.08,
              message:'Fall detected by camera',resident_name:DEMO_RESIDENT} },
+  { id:3, alert_type:'bed_exit', detected_at:demoIso(9), created_at:demoIso(9), seen:1,
+    payload:{rested_min:142, hour:2,
+             message:'Got up during the night after resting about 142 minutes'} },
   { id:1, alert_type:'health_signal', detected_at:demoIso(26), created_at:demoIso(26), seen:1,
     payload:{metric:'avg_speed',
              message:'Walking speed 11% below 14-day baseline'} },
@@ -5110,7 +5110,8 @@ export default function App() {
       log('OK','HealthKit ready');setInitError(null);setInitialized(true);
     });
   },[log]);
-  useEffect(()=>{startHealthKit();},[startHealthKit]);
+  // HEALTH_ASK_V1: Apple Health is asked for once someone is set up, never over the welcome screen or the demo
+  useEffect(()=>{if(booting||showOnboarding||demoMode)return;startHealthKit();},[startHealthKit,booting,showOnboarding,demoMode]);
 
   // ─────────────────────────────────────────────
   // SERVER POLLING EFFECTS
