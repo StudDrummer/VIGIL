@@ -1490,16 +1490,12 @@ def _tell_family(s, alert_id, what, user_id):
         if not a or a.get("alert_type") != "fall" or "TEST" in str(a.get("payload")).upper():
             return
         _TOLD.add(key)
-        c = sqlite3.connect(DB_PATH, timeout=10)
-        row = c.execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
-        c.close()
-        who = ((row[0] if row else "") or "").split()
-        who = who[0] if who else "Someone"
         where = _room_name(s["id"]) + (", " + _home_name(s["id"]) if _home_name(s["id"]) else "")
         title, body = {
-            "checking": ("%s is checking on them" % who, "About the possible fall in %s." % where),
-            "real": ("%s says it was a real fall" % who, "In %s. Open VIGIL, or call %s." % (where, who)),
-            "false_alarm": ("All clear", "%s checked. The alert in %s was a false alarm." % (who, where))}[what]
+            # no names in a push (the website's promise): the app shows who, behind the phone's lock
+            "checking": ("Someone is checking on them", "About the possible fall in %s. Open VIGIL to see who." % where),
+            "real": ("It was a real fall", "Confirmed in %s. Open VIGIL to see who is there." % where),
+            "false_alarm": ("All clear", "Someone checked. The alert in %s was a false alarm." % where)}[what]
         others = [u for u in _site_user_ids(s["id"]) if u != user_id]
         if others:
             send_apns(others, title, body, site_id=s["id"], kind="status", urgent=what == "real")

@@ -28,9 +28,13 @@ App:
 - LOCAL_DAY_V1: "last 7 days" used UTC days on a person's page (one day short every evening in Seattle).
 - Plain words on Settings, Trends and Insights; unused code removed; tests/Alerts, WalkTrend, and the template
   App test, which had never been able to run. CI runs all of ios-app/__tests__.
+- TEXT_TRUTH_V1: Settings promised a text message on a fall; no cloud camera has Twilio set up. The note now says so.
+  Still to decide by the owner: the older setup wizard, privacy page and terms make the same promise.
+- Seen in a browser preview at iPhone SE size (react-native-web, outside the repo), not yet on an iPhone.
+- tools/mac_app.sh (MAC_APP_V1): one line on the Mac puts main's App.tsx in place and keeps the Mac's own two lines.
 Cloud:
 - RESPONDER_V1: when someone taps "I am checking on them" or says how a fall turned out, everyone else on that
-  camera gets a push. tests/test_responder.py.
+  camera gets a push, without names (the website promises that). tests/test_responder.py.
 - DISK_WATCH_V1: disk use of the cloud server is in the daily email. BACKUP_V1: cloud/backup.py, by hand only.
 
 ### Before that

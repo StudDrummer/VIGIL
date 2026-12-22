@@ -80,18 +80,19 @@ def test_responder():
     assert r.status_code == 200 and wait(1) == 1, SENT
     to, title, body, kind, urgent = SENT[0]
     assert len(to) == len(ids) - 1, "everyone but the person who tapped"
-    assert title == "Rushil is checking on them" and "Living room" in body and "Lals Home" in body
+    assert title == "Someone is checking on them" and "Living room" in body and "Lals Home" in body
     C.post("/s/home01/alerts/1/ack", json={}, headers=rushil)                       # twice: said once
     assert wait(2) == 1
     C.post("/s/home01/alerts/1/ack", json={}, headers=mom)                          # a second person joins: the first is told
-    assert wait(2) == 2 and SENT[1][1] == "Shivani is checking on them"
+    assert wait(2) == 2 and SENT[1][1] == "Someone is checking on them"
     for path in ("alerts/2/ack", "alerts/3/ack", "alerts/99/ack", "alerts/1/outcome"):   # other alert, lab, unknown, "not sure"
         C.post("/s/home01/" + path, json={"outcome": "unsure"}, headers=rushil)
     assert wait(3) == 2, SENT[2:]
     C.post("/s/home01/alerts/1/outcome", json={"outcome": "false_alarm"}, headers=rushil)
     assert wait(3) == 3 and SENT[2][1] == "All clear" and SENT[2][4] is False
     C.post("/s/home01/alerts/4/outcome", json={"outcome": "real"}, headers=rushil)
-    assert wait(4) == 4 and "real fall" in SENT[3][1] and SENT[3][4] is True
+    assert wait(4) == 4 and "real fall" in SENT[3][1].lower() and SENT[3][4] is True
+    assert not any(n in t + b for _, t, b, _, _ in SENT for n in ("Rushil", "Shivani")), "the website promises: no names in a push"
     HOLD["s"] = 2
     t = time.time()
     ALERTS.append({"id": 5, "alert_type": "fall", "payload": {}})

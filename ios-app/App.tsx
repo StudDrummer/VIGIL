@@ -5135,7 +5135,7 @@ export default function App() {
       await AX.post(`${alertBase(site)}/alerts/${id}/ack`,{acknowledged_by:who});
       setAlerts(p=>p.map(a=>isAlert(a,id,site)?{...a,seen:1,acknowledged_by:who} as any:a));
     }catch(e:any){   // ACK_FAIL_V1: a tap that did not reach VIGIL must say so, or the family thinks it is handled
-      haptic('error');toast('Not recorded yet',{detail:`${plainError(e)} Then tap again.`,ms:6000});
+      haptic('error');toast('Not recorded yet',{detail:plainError(e),ms:6000});
       log('ERROR',`Could not acknowledge alert ${id}: ${e?.message??String(e)}`);
     }
   },[log,demoMode]);
@@ -6064,7 +6064,7 @@ export default function App() {
       <ScrollView showsVerticalScrollIndicator={false} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
         <View style={s.pageHead}>
           <Text style={s.pageTitle}>Trends</Text>
-          <Text style={s.pageSub}>{history.length} days recorded</Text>
+          {history.length>0&&<Text style={s.pageSub}>{history.length} {history.length===1?'day':'days'} recorded</Text>}
         </View>
         <PersonChips people={namedPeople} selectedId={shownTrendPerson?.id??null}
           serverUrl={urlRef.current} onPick={p=>{if(!p)return; setTrendPid(p.id);}}/>
@@ -6161,10 +6161,10 @@ export default function App() {
     if(a.alert_type==='stillness')return`No movement detected for over ${p.duration_min||'?'} minutes. That is longer than usual.`;
     if(a.alert_type==='health_signal'&&p.metric&&p.value!=null&&p.baseline!=null){
       const pct=p.baseline!==0?Math.round(Math.abs((p.value-p.baseline)/p.baseline)*100):0;
-      const dir=p.value>p.baseline?'above':'below';
+      const dir=p.value>p.baseline?'above':'below', n1=(v:any)=>`${+Number(v).toFixed(1)}${p.unit?` ${p.unit}`:''}`;
       // SIGNALS_V2_APP: signals now judge a finished day (p.day)
       const when=p.day?(()=>{try{return 'on '+new Date(p.day+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});}catch(_e){return 'yesterday';}})():'today';
-      return`${METRIC_WORDS[p.metric]||p.metric} ${when} (${Number(p.value).toFixed(1)}) was ${pct}% ${dir} usual (${Number(p.baseline).toFixed(1)}, from the 14 days before).`;
+      return`${METRIC_WORDS[p.metric]||p.metric} ${when} (${n1(p.value)}) was ${pct}% ${dir} usual (${n1(p.baseline)}, from the 14 days before).`;
     }
     return p.message??'An alert was triggered by VIGIL.';
   };
@@ -6264,7 +6264,7 @@ export default function App() {
                       if(r.data?.available&&Array.isArray(r.data.frames)&&r.data.frames.length>1){setReplayMsg(null);setReplayFrames(r.data.frames);}
                       else{setReplayFrames([]);setReplayMsg('No replay was saved for this fall. Replays are kept for falls detected after this feature was added.');}
                     }catch(_e){setReplayFrames([]);setReplayMsg('Could not load the replay. Check the internet and try again.');}
-                  }} style={{flex:a.seen?1:0,paddingHorizontal:18,borderRadius:100,paddingVertical:11,alignItems:'center',borderWidth:1,borderColor:C.border}}>
+                  }} style={{...(a.seen?{flex:1}:{flexShrink:0}),paddingHorizontal:18,borderRadius:100,paddingVertical:11,alignItems:'center',borderWidth:1,borderColor:C.border}}>
                     <Text style={{color:C.text,fontSize:14,fontWeight:'600'}}>Replay</Text>
                   </TouchableOpacity>
                 )}
@@ -6334,8 +6334,8 @@ export default function App() {
 
       <Text style={s.secHeader}>Alerts</Text>
       <View style={s.settGrp}>
-        <OField label="Emergency Phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Receives a text on a fall or long inactivity."/>
-        <OField label="Emergency Email" value={emergencyEmail} onChange={setEmergencyEmail} placeholder="Optional" keyboard="email-address"/>
+        <OField label="Emergency Phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Do not rely on a text: most cameras cannot send one yet. A fall sends a notification and an email to everyone signed in. For a Call button on a fall, add a contact to the person in Camera, People."/>
+        <OField label="Emergency Email" value={emergencyEmail} onChange={setEmergencyEmail} placeholder="Optional" keyboard="email-address" note="Kept for your records. To send someone fall emails, share the camera with them in Account."/>
         <OField label="Your Name" value={responderName}
           onChange={(v:string)=>{setResponderName(v);AsyncStorage.setItem('vigil_caregiver_name',v.trim()).catch(()=>{});}}
           placeholder="e.g. Maria" keyboard="default"
