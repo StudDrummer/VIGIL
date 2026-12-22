@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -1457,6 +1458,11 @@ def proxy(site_id, path):
                          user_key=g.user_id, site=site_id, app_ver="site")
         except Exception:
             pass
+    if r.ok and request.method == "POST":   # RESPONDER_V1
+        m = _RESPONDED.match(path)
+        if m:
+            what = "checking" if m.group(2) == "ack" else (request.get_json(silent=True) or {}).get("outcome")
+            threading.Thread(target=_tell_family, args=(s, int(m.group(1)), what, uid), daemon=True).start()
     out_headers = [(k, v) for k, v in r.raw.headers.items() if k.lower() not in HOP]
     out_headers.append(("Cache-Control", "no-store"))
     if not streaming:
@@ -1466,6 +1472,39 @@ def proxy(site_id, path):
     resp.call_on_close(_release)
     resp.call_on_close(r.close)
     return resp
+
+
+_RESPONDED = _re.compile(r"^alerts/(\d+)/(ack|outcome)$")
+_TOLD = set()             # (site, alert, what, who): said once
+
+
+def _tell_family(s, alert_id, what, user_id):
+    """RESPONDER_V1: someone is on their way to a fall, or has found out what it was, and everyone else on
+    that camera is told, so nobody has to wonder who is responding. Only for real fall alerts."""
+    key = (s["id"], alert_id, what, user_id)
+    if what not in ("checking", "real", "false_alarm") or key in _TOLD:
+        return
+    try:
+        r = requests.get(s["internal_url"].rstrip("/") + "/alerts/all", headers={"X-VIGIL-Key": s["api_key"]}, timeout=10)
+        a = next((x for x in (r.json() if r.ok else []) if x.get("id") == alert_id), None)
+        if not a or a.get("alert_type") != "fall" or "TEST" in str(a.get("payload")).upper():
+            return
+        _TOLD.add(key)
+        c = sqlite3.connect(DB_PATH, timeout=10)
+        row = c.execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
+        c.close()
+        who = ((row[0] if row else "") or "").split()
+        who = who[0] if who else "Someone"
+        where = _room_name(s["id"]) + (", " + _home_name(s["id"]) if _home_name(s["id"]) else "")
+        title, body = {
+            "checking": ("%s is checking on them" % who, "About the possible fall in %s." % where),
+            "real": ("%s says it was a real fall" % who, "In %s. Open VIGIL, or call %s." % (where, who)),
+            "false_alarm": ("All clear", "%s checked. The alert in %s was a false alarm." % (who, where))}[what]
+        others = [u for u in _site_user_ids(s["id"]) if u != user_id]
+        if others:
+            send_apns(others, title, body, site_id=s["id"], kind="status", urgent=what == "real")
+    except Exception as e:
+        print("[RESPONDER] %s" % e, flush=True)
 
 
 _SITE_5XX = {}
@@ -1931,6 +1970,16 @@ def fleet_lines():
     return out
 
 
+def disk_line():
+    """DISK_WATCH_V1: a full disk stops every camera's records at once, so it is in the daily email."""
+    try:
+        d = shutil.disk_usage(DATA_DIR)
+    except OSError:
+        return "Cloud server disk: could not be read"
+    pct = round(100.0 * d.used / d.total)
+    return "Cloud server disk: %d%% used, %d GB free%s" % (pct, d.free // 10**9, "   <-- nearly full" if pct >= 85 else "")
+
+
 _DIGEST = {"day": None}
 DIGEST_HOUR_UTC = int(os.environ.get("VIGIL_DIGEST_HOUR_UTC", "16"))      # 8 am in Seattle
 
@@ -1946,7 +1995,8 @@ def fleet_digest(now=None):
         return False
     _DIGEST["day"] = day
     lines = fleet_lines()
-    bad = [l for l in lines if "<--" in l]
+    disk = disk_line()
+    bad = [l for l in lines + [disk] if "<--" in l]
     try:
         c = _issues_db()
         c.execute("DELETE FROM reports WHERE at < datetime('now', '-90 days')")   # keep 90 days of reports
@@ -1959,7 +2009,7 @@ def fleet_digest(now=None):
         i["fp"], i["kind"], i["people"], i["events"], i["last_seen"][5:16], i["title"][:90],
         "  [fix drafted: %s]" % i["note"] if i["status"] == "drafted" and i["note"] else "") for i in iss)
         or "none open")
-    body = ("%d camera(s), %d need a look.\n\n" % (len(lines), len(bad)) + "\n".join(bad + [l for l in lines if l not in bad]) +
+    body = ("%d camera(s), %d need a look.\n\n" % (len(lines), len(bad)) + "\n".join(bad + [l for l in lines + [disk] if l not in bad]) +
             "\n\nApp and server problems still open (last 7 days, most people first):\n" + issue_txt +
             "\n\nProblem reports from the app this day: %d (see %s)\n\n- VIGIL" % (_FEEDBACK_COUNT.get(day, 0), "feedback.jsonl"))
     for to in _admin_emails():

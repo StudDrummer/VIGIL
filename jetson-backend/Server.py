@@ -1998,9 +1998,9 @@ def insights_latest():
         return jsonify({
             "generated_at": datetime.now().isoformat(),
             "residents": out,
-            "disclaimer": "VIGIL reports measured changes against each "
-                          "resident's own baseline. It does not diagnose "
-                          "conditions and is not a medical device.",
+            "disclaimer": "VIGIL compares each person with their own usual. "
+                          "It does not diagnose conditions and is not a "
+                          "medical device.",
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -2225,8 +2225,8 @@ def signals_latest():
             "signals": signals,
             "flagged_count": len(flagged),
             "summary": summary,
-            "disclaimer": "These are deviations from this resident's own recent "
-                          "norm, not diagnoses. VIGIL does not identify medical "
+            "disclaimer": "These are changes from what is usual for this person, "
+                          "not diagnoses. VIGIL does not identify medical "
                           "conditions and is not a medical device.",
         })
     except Exception as e:

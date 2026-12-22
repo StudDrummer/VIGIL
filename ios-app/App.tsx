@@ -19,7 +19,7 @@
  */
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import { Share, Linking, NativeModules, AccessibilityInfo, Pressable, requireNativeComponent, UIManager,
+import { Share, Linking, NativeModules, AccessibilityInfo, requireNativeComponent, UIManager,
   ActivityIndicator,
   Alert,
   ActionSheetIOS,
@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (22)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (23)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -133,7 +133,7 @@ function pickCamera(cfg:CloudCfg,onPick:(id:string)=>void){
 function CameraPickerButton({cfg,onPick}:{cfg:CloudCfg|null;onPick:(id:string)=>void}){
   if(!cfg||cfg.sites.length<2)return null;
   const cur=cfg.sites.find(x=>x.id===cfg.siteId);
-  return(<TouchableOpacity onPress={()=>pickCamera(cfg,onPick)} accessibilityRole="button" accessibilityLabel="Choose a camera"
+  return(<TouchableOpacity hitSlop={SLOP} onPress={()=>pickCamera(cfg,onPick)} accessibilityRole="button" accessibilityLabel="Choose a camera"
     style={{flexDirection:'row',alignItems:'center',alignSelf:'flex-start',marginTop:8,paddingHorizontal:12,paddingVertical:7,borderRadius:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}}>
     <Text style={{color:C.text,fontSize:14,fontWeight:'600'}}>{cur?.name||cfg.siteId}</Text>
     <Text style={{color:C.muted,fontSize:12,marginLeft:6}}>{'\u25BE'}</Text></TouchableOpacity>);
@@ -317,7 +317,7 @@ function ReportProblem({cfg}:{cfg:CloudCfg}){
     {state==='sent'?<>
       <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Sent. Thank you.</Text>
       <Text style={{color:C.sub,fontSize:13,marginTop:4,lineHeight:19}}>It went to the VIGIL team with what the app and this camera's box were doing, so you do not need to explain the technical part.</Text>
-      <TouchableOpacity onPress={()=>{setOpen(false);setText('');}} style={{marginTop:10}}><Text style={{color:C.blue,fontSize:15}}>Done</Text></TouchableOpacity>
+      <TouchableOpacity hitSlop={SLOP} onPress={()=>{setOpen(false);setText('');}} style={{marginTop:10}}><Text style={{color:C.blue,fontSize:15}}>Done</Text></TouchableOpacity>
     </>:<>
       <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>What happened?</Text>
       <TextInput value={text} onChangeText={setText} multiline placeholder="For example: the camera shows offline since this morning" placeholderTextColor={C.muted}
@@ -488,6 +488,44 @@ const fmtLarge = (v:number|null|undefined):string => {
   const n=Number(v);
   return n>=1000?(n/1000).toFixed(1)+'k':Math.round(n).toString();
 };
+// ALERT_WHO_V1: an alert names a person only when VIGIL knows who it was: the alert says so, or only one
+// person lives there. With two people home a guessed name could send the family to the wrong one.
+export const alertWho=(a:{payload?:any},named:any[],setupName?:string|null):{person:any|null;name:string|null}=>{
+  const p=a.payload||{}, pid=(a as any).person_id||p.person_id, said=p.who||p.resident_name;
+  const hit=(pid&&named.find(x=>x.id===pid))||(said&&named.find(x=>x.name===said))||null;
+  if(hit)return{person:hit,name:hit.name};
+  if(said)return{person:null,name:String(said)};
+  if(named.length===1)return{person:named[0],name:named[0].name};
+  return{person:null,name:named.length?null:(setupName||null)};
+};
+// ALERT_DETAILS_V1: what "Details" shows, in words a family uses. Anything not listed here stays inside.
+export const alertDetails=(a:any):[string,string][]=>{
+  const p=a.payload||{}, out:[string,string][]=[], u=p.unit?` ${p.unit}`:'';
+  const add=(k:string,v:any)=>{if(v!=null&&v!=='')out.push([k,String(v)]);};
+  const t=new Date(a.detected_at);
+  if(!isNaN(t.getTime()))add('When',t.toLocaleString(undefined,{weekday:'long',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}));
+  add('Room',a.room); if(p.where&&p.where!==a.room)add('Where',p.where);
+  if(a.alert_type==='fall')add('Seen by',p.source==='sensor'?'Room sensor':p.message&&/floor for over/i.test(p.message)?p.message:'Camera');
+  if(p.lab)add('Note','Lab test, not a real fall');
+  if(p.duration_min!=null)add('Still for',`${p.duration_min} minutes`);
+  if(p.rested_min!=null)add('Rested for',`${p.rested_min} minutes`);
+  if(p.metric&&p.value!=null){add('Measured',METRIC_WORDS[p.metric]||p.metric);add('That day',`${Number(p.value).toFixed(Number(p.value)%1?1:0)}${u}`);}
+  if(p.metric&&p.baseline!=null)add('Usual',`${Number(p.baseline).toFixed(Number(p.baseline)%1?1:0)}${u}`);
+  return out;
+};
+const METRIC_WORDS:Record<string,string>={avg_speed:'Walking speed',avg_cadence:'Steps per minute',avg_posture:'Posture'};
+// PLAIN_ERROR_V1: what went wrong and what to do, never a status code.
+export const plainError=(e:any):string=>{
+  const why=e?.response?.data?.reason; if(why)return String(why);
+  const st=e?.response?.status, m=String(e?.message||'');
+  if(st===401||st===403)return'This phone is not signed in to this camera any more. Sign in again in Settings, Account.';
+  if(st===404)return'This camera needs the latest VIGIL update first. It updates by itself.';
+  if(st)return'VIGIL is restarting or busy. Wait a minute and try again.';
+  if(/timeout/i.test(m)||e?.code==='ECONNABORTED')return'VIGIL took too long to answer. Check the internet and try again.';
+  return'Cannot reach VIGIL. Check the internet connection on this phone and try again.';
+};
+// TAP_AREA_V1: small text buttons still get a finger-sized target (44 pt) without moving the layout.
+const SLOP={top:12,bottom:12,left:6,right:6};
 const timeAgo = (iso:string):string => {
   try {
     const m=Math.floor((Date.now()-new Date(iso).getTime())/60000);
@@ -752,7 +790,7 @@ function AlertsOnCard({cfg}:{cfg:CloudCfg}){
           {text:'Turn off',style:'destructive',onPress:async()=>{setSt('busy');await AsyncStorage.setItem('vigil_push_paused','1').catch(()=>{});await disablePush(cfg);setSt('ask');}}])}>
           <Text style={{color:C.sub,fontSize:14}}>Turn off on this phone</Text></TouchableOpacity>}
         {st==='ask'&&<TouchableOpacity onPress={on} style={[s.btnPrimary,{marginTop:10,paddingVertical:12}]}><Text style={s.btnPrimaryTxt}>Turn on alerts</Text></TouchableOpacity>}
-        {st==='off'&&<TouchableOpacity onPress={()=>PushMod?.openSettings?.()} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open Settings</Text></TouchableOpacity>}
+        {st==='off'&&<TouchableOpacity hitSlop={SLOP} onPress={()=>PushMod?.openSettings?.()} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open Settings</Text></TouchableOpacity>}
         {st==='busy'&&<ActivityIndicator color={C.green} style={{marginTop:8,alignSelf:'flex-start'}}/>}
       </View>
     </View>);
@@ -839,7 +877,7 @@ function CopyPeopleSheet({cfg,onClose,onDone}:{cfg:CloudCfg;onClose:()=>void;onD
             <TouchableOpacity disabled={busy||!src||sameHome===null||!chosen.length} onPress={go}
               style={[s.btnPrimary,{marginTop:20,opacity:busy||!src||sameHome===null||!chosen.length?0.5:1}]}>
               {busy?<ActivityIndicator color="#000"/>:<Text style={s.btnPrimaryTxt}>{sameHome===null?'Answer the question above':`Add ${chosen.length} ${chosen.length===1?'person':'people'}`}</Text>}</TouchableOpacity>
-            <TouchableOpacity onPress={onClose} style={{alignSelf:'center',marginTop:14}}><Text style={{color:C.sub,fontSize:15}}>Not now</Text></TouchableOpacity>
+            <TouchableOpacity hitSlop={SLOP} onPress={onClose} style={{alignSelf:'center',marginTop:14}}><Text style={{color:C.sub,fontSize:15}}>Not now</Text></TouchableOpacity>
           </>}
         </ScrollView>
       </View>
@@ -921,13 +959,6 @@ function SiteEditSheet({cfg,site,onClose,onSaved}:{cfg:CloudCfg;site:CloudSite;o
     catch(e:any){setErr(e?.response?.data?.reason||'Could not save. Check the internet connection.');}
     finally{setBusy(false);}
   };
-  const copy=(src:CloudSite)=>Alert.alert(`Same people as ${src.name}?`,`Everyone on ${src.name}, with their photo and details, is added to ${site.name}.`,[
-    {text:'Cancel',style:'cancel'},
-    {text:'Copy them',onPress:async()=>{setBusy(true);setErr(null);
-      try{const r=await axios.post(`${cfg.gateway}/auth/site/${site.id}/copy-people`,{from:src.id},{...h,timeout:60000});
-        const a=r.data?.added||[];Alert.alert(a.length?`Added ${a.join(', ')}`:'Everyone is already there');}
-      catch(e:any){setErr(e?.response?.data?.reason||'Could not copy. Check the internet connection.');}
-      finally{setBusy(false);}}}]);
   const inp={color:C.text,fontSize:17,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border,paddingHorizontal:14,paddingVertical:13,marginTop:8};
   return(
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -1501,7 +1532,7 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
         :<Title t="Put the camera on Wi-Fi" sub="The camera's maker lets only its own app do this. About 5 minutes, then you are back here."/>}
       {path!=='existing'&&<>
       <Step n={1}><P>Install <B>Tapo</B> and create a Tapo account.</P>
-        <TouchableOpacity onPress={()=>Linking.openURL(TAPO_APP)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Get Tapo</Text></TouchableOpacity></Step>
+        <TouchableOpacity hitSlop={SLOP} onPress={()=>Linking.openURL(TAPO_APP)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Get Tapo</Text></TouchableOpacity></Step>
       <Step n={2}><P>Tap <B>+</B>, add the camera, and connect it to this home's Wi-Fi (the same one the VIGIL box will use, on 2.4 GHz if Tapo asks).</P></Step>
       </>}
       <Step n={path==='existing'?1:3}><P>Open the camera in Tapo, tap the gear, then <B>Advanced Settings, Camera Account</B>. Use exactly these:</P>
@@ -1535,14 +1566,14 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
       {!!joinMsg&&<Text style={{color:C.orange,fontSize:15,marginTop:14,lineHeight:21,textAlign:'center'}}>{joinMsg}</Text>}
       {joinState==='failed'&&(<View style={[s.card,{marginTop:18}]}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>If it does not connect</Text>
-        <TouchableOpacity onPress={()=>go('light')} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>What is the box's light doing?</Text></TouchableOpacity>
+        <TouchableOpacity hitSlop={SLOP} onPress={()=>go('light')} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>What is the box's light doing?</Text></TouchableOpacity>
         <Step n={1}><P>Is the box's light blinking <B>twice, then a pause</B>? If not, its setup Wi-Fi is not open yet: wait 2 minutes after plugging it in{boxWorking?', or go Back and choose "Move it to a different Wi-Fi"':''}.</P></Step>
         <Step n={2}><P>Join it yourself: <B>Settings, Wi-Fi</B>, choose this network, type the password, then come back to VIGIL.</P>
           <Field label="Wi-Fi" value={boxSsid}/>
           <Field label="Password" value={boxPw||'(the setup code on the card)'}/></Step>
         <Step n={3}><P>Still not found after joining? <B>Settings, VIGIL, Local Network</B> must be on.</P></Step>
         <Step n={4}><P>Or set only the Wi-Fi from a web page, while joined to {boxSsid}:</P>
-          <TouchableOpacity onPress={()=>Linking.openURL(BOX_URL)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open the box's setup page</Text></TouchableOpacity></Step>
+          <TouchableOpacity hitSlop={SLOP} onPress={()=>Linking.openURL(BOX_URL)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open the box's setup page</Text></TouchableOpacity></Step>
         <View style={{flexDirection:'row',alignItems:'center',marginTop:16}}><ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:14,marginLeft:10}}>Looking for the box all the time...</Text></View>
       </View>)}
     </>);
@@ -1659,7 +1690,7 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
         <TouchableOpacity disabled={cur==='live'} onPress={back} hitSlop={{top:12,bottom:12,left:12,right:12}} accessibilityRole="button" style={{minWidth:60}}>
           <Text style={{color:C.blue,fontSize:17}}>{cur==='live'?'':hist.length>1?'‹ Back':'Close'}</Text></TouchableOpacity>
         {onSwitch&&cfg.sites.length>1&&cur==='start'
-          ?<TouchableOpacity onPress={()=>pickCamera(cfg,onSwitch)} accessibilityRole="button" accessibilityLabel="Choose another box"
+          ?<TouchableOpacity hitSlop={SLOP} onPress={()=>pickCamera(cfg,onSwitch)} accessibilityRole="button" accessibilityLabel="Choose another box"
               style={{flexDirection:'row',alignItems:'center',paddingHorizontal:10,paddingVertical:5,borderRadius:14,borderWidth:1,borderColor:C.border}}>
               <Text style={{color:C.text,fontSize:13,fontWeight:'600'}}>{boxSsid}</Text><Text style={{color:C.muted,fontSize:11,marginLeft:5}}>{'\u25BE'}</Text></TouchableOpacity>
           :<Text style={{color:C.sub,fontSize:13}}>{boxSsid}</Text>}
@@ -1709,7 +1740,6 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
   const [people,setPeople]=useState<HSPerson[]>([]);
   const [units,setUnits]=useState<'us'|'metric'>('us');
   const [form,setForm]=useState<HSForm|null>(null);
-  const [copyBusy,setCopyBusy]=useState(false);
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState<string|null>(null);
   const [watch,setWatch]=useState<string|null|undefined>(undefined);   // undefined = not chosen, null = no watch
@@ -1820,14 +1850,6 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
   // COPY_PEOPLE_V1: the same family on another camera (a second room, or the same home)
   const others=cfg.sites.filter(x=>x.id!==cfg.siteId);
   const [copyOpen,setCopyOpen]=useState(false);   // COPY_PEOPLE_V2
-  const copyFrom=(src:CloudSite)=>Alert.alert(`Same people as ${src.name}?`,`Everyone added on ${src.name}, with their photo and details, is added here too. VIGIL still learns how they look on this camera.`,[
-    {text:'Cancel',style:'cancel'},
-    {text:'Copy them',onPress:async()=>{setCopyBusy(true);setErr(null);
-      try{const r=await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/copy-people`,{from:src.id},{timeout:60000,headers:{'X-VIGIL-Key':cfg.token}});
-        await load();const a=r.data?.added||[];
-        Alert.alert(a.length?`Added ${a.join(', ')}`:'Everyone is already here',a.length?'Check each one below and add anything missing.':'');}
-      catch(e:any){setErr(e?.response?.data?.reason||'Could not copy. Check the internet connection.');}
-      finally{setCopyBusy(false);}}}]);
   const removePerson=(p:HSPerson)=>Alert.alert(`Remove ${p.name}?`,
     (homeSitesOf(cfg.sites,cfg.siteId).length>1?`From ${site?.name||'this room'} only. The other rooms in this home keep them. `:'')+'VIGIL forgets them and everything measured about them here.',[
     {text:'Cancel',style:'cancel'},
@@ -1899,7 +1921,7 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
         <View style={[s.card,{marginTop:12}]}>
           <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Same people as another camera?</Text>
           <Text style={{color:C.sub,fontSize:13,marginTop:3,lineHeight:18}}>If this camera is in the same home, or watches the same family, choose who to bring over.</Text>
-          <TouchableOpacity disabled={copyBusy} onPress={()=>setCopyOpen(true)} style={{paddingVertical:10,marginTop:6,borderTopWidth:1,borderTopColor:C.hair}}>
+          <TouchableOpacity onPress={()=>setCopyOpen(true)} style={{paddingVertical:10,marginTop:6,borderTopWidth:1,borderTopColor:C.hair}}>
             <Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Choose people</Text></TouchableOpacity>
           {copyOpen&&<CopyPeopleSheet cfg={cfg} onClose={()=>setCopyOpen(false)} onDone={()=>{load();}}/>}
         </View>)}
@@ -2142,7 +2164,7 @@ function AccessSection({cfg,onDeleted}:{cfg:CloudCfg;onDeleted:()=>void}){
           style={[s.btnPrimary,{marginTop:12}]}><Text style={s.btnPrimaryTxt}>Invite family</Text></TouchableOpacity>)}
       <View style={{marginTop:18,paddingTop:14,borderTopWidth:1,borderTopColor:C.hair}}>
         {!del?(
-          <TouchableOpacity onPress={()=>{setDel(true);setMsg(null);}}><Text style={{color:C.red,fontSize:15}}>Delete my account</Text></TouchableOpacity>
+          <TouchableOpacity hitSlop={SLOP} onPress={()=>{setDel(true);setMsg(null);}}><Text style={{color:C.red,fontSize:15}}>Delete my account</Text></TouchableOpacity>
         ):(<>
           <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Delete your VIGIL account?</Text>
           <Text style={{color:C.sub,fontSize:13,marginTop:4,lineHeight:18}}>This deletes your sign-in, name, email, phone and access, right away. It cannot be undone. The camera and the people it knows stay with the home for the rest of the family{m?.my_role==='owner'?'; another member becomes owner':''}.</Text>
@@ -2327,7 +2349,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
             keyboard="numbers-and-punctuation"
             note="Shown on the setup card that came with your unit."/>
           {!!onDemo && (
-            <TouchableOpacity onPress={onDemo} style={{alignItems:'center',paddingVertical:8,marginBottom:12}}>
+            <TouchableOpacity hitSlop={SLOP} onPress={onDemo} style={{alignItems:'center',paddingVertical:8,marginBottom:12}}>
               <Text style={{color:C.blue,fontSize:13,fontWeight:'600'}}>No unit yet? Explore VIGIL in Demo Mode</Text>
             </TouchableOpacity>
           )}
@@ -2340,12 +2362,12 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
           </TouchableOpacity>
           {serverOk===true && (
             <View style={{backgroundColor:C.green+'18',borderRadius:12,padding:12,alignItems:'center'}}>
-              <Text style={{color:C.green,fontWeight:'700'}}>✓  Connected successfully</Text>
+              <Text style={{color:C.green,fontWeight:'700'}}>Connected</Text>
             </View>
           )}
           {serverOk===false && (
             <View style={{backgroundColor:C.red+'18',borderRadius:12,padding:12}}>
-              <Text style={{color:C.red,fontWeight:'700',marginBottom:4}}>✕  Connection failed</Text>
+              <Text style={{color:C.red,fontWeight:'700',marginBottom:4}}>Connection failed</Text>
               <Text style={{color:C.red,fontSize:12,lineHeight:18}}>
                 Check that the monitoring unit is powered on and that your phone is on the same network as the unit, then try again.
               </Text>
@@ -2425,7 +2447,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
           ))}
           <View style={{marginTop:24,backgroundColor:C.card,borderRadius:14,padding:16}}>
             <Text style={{color:C.sub,fontSize:13,lineHeight:19,textAlign:'center'}}>
-              You can update any of these settings at any time from the Settings tab. VIGIL learns the resident's baseline over the first 3 days of monitoring.
+              You can change any of this later in Settings. Fall alerts work from the first minute. VIGIL needs about a week to learn what is normal for each person.
             </Text>
           </View>
         </View>
@@ -2823,7 +2845,7 @@ function EnrollRing({serverUrl,personId,personName,track,frame,onDone,onCancel}:
             {EN_STAGES.map(([k,l],i)=>(
               <View key={k} style={{paddingHorizontal:12,paddingVertical:7,borderRadius:16,
                 backgroundColor:i<stageIdx?C.green+'22':i===stageIdx?C.fill:'transparent',borderWidth:1,borderColor:i<=stageIdx?C.green+'66':C.border}}>
-                <Text style={{color:i<stageIdx?C.green:i===stageIdx?C.text:C.muted,fontSize:13,fontWeight:'700'}}>{i<stageIdx?'✓ ':''}{l}</Text>
+                <Text style={{color:i<stageIdx?C.green:i===stageIdx?C.text:C.muted,fontSize:13,fontWeight:'700'}}>{l}</Text>
               </View>))}
           </View>
           <View style={[s.card,{marginTop:18,width:'100%'}]}>
@@ -3217,8 +3239,8 @@ function PersonDetailScreen({
       <View>
         {view==='week'&&<View style={{marginHorizontal:16,marginBottom:10,backgroundColor:C.card,borderRadius:16,padding:16}}>
           <View style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
-            <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>{hasBaseline?`${personName}'s baseline is set`:`Learning ${personName}'s normal`}</Text>
-            <Text style={{color:hasBaseline?C.green:C.orange,fontSize:13,fontWeight:'600'}}>{hasBaseline?'Active':`Day ${daysCollected} of ${daysNeeded}`}</Text>
+            <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>{hasBaseline?`VIGIL knows ${personName}'s normal`:`Learning ${personName}'s normal`}</Text>
+            <Text style={{color:hasBaseline?C.green:C.orange,fontSize:13,fontWeight:'600'}}>{hasBaseline?'Ready':`Day ${daysCollected} of ${daysNeeded}`}</Text>
           </View>
           <View style={{height:6,backgroundColor:C.fill,borderRadius:3}}>
             <View style={{height:6,width:`${progressPct}%` as any,backgroundColor:C.green,borderRadius:3}}/>
@@ -3294,16 +3316,16 @@ function PersonDetailScreen({
           <ScrollView showsVerticalScrollIndicator={false} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
             <View style={{marginHorizontal:16,marginTop:8,marginBottom:8,backgroundColor:C.card,borderRadius:16,padding:16}}>
               <View style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
-                <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>{hasBaseline?'Baseline Established':'Building Baseline'}</Text>
-                <Text style={{color:hasBaseline?C.green:C.orange,fontSize:13,fontWeight:'600'}}>{hasBaseline?'Active':`Day ${daysCollected} of ${daysNeeded}`}</Text>
+                <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>{hasBaseline?`VIGIL knows ${personName}'s normal`:`Learning ${personName}'s normal`}</Text>
+                <Text style={{color:hasBaseline?C.green:C.orange,fontSize:13,fontWeight:'600'}}>{hasBaseline?'Ready':`Day ${daysCollected} of ${daysNeeded}`}</Text>
               </View>
               <View style={{height:6,backgroundColor:C.fill,borderRadius:3}}>
                 <View style={{height:6,width:`${progressPct}%` as any,backgroundColor:C.green,borderRadius:3}}/>
               </View>
               <Text style={{color:C.sub,fontSize:12,marginTop:10,lineHeight:18}}>
                 {hasBaseline
-                  ? `VIGIL has learned ${personName}'s normal walking speed, posture, and cadence from ${daysCollected} days of data. Today's readings are compared against their personal baseline.`
-                  : `VIGIL is observing ${personName}'s normal patterns. After ${daysNeeded} days of data, anomaly detection compares future readings against their own baseline.`}
+                  ? `VIGIL has learned ${personName}'s usual walking speed, posture and steps per minute from ${daysCollected} days. Each new day is compared with that.`
+                  : `VIGIL is learning how ${personName} usually walks. After ${daysNeeded} days it can point out what is unusual for them.`}
               </Text>
             </View>
             {/* Week-over-week comparison card */}
@@ -3631,7 +3653,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
       const [ins,face,sig,rout,pat,week]=await Promise.all([get('/insights/latest',10000),opt('/face/latest'),
         opt('/signals/latest'),opt('/routine/latest'),opt('/patterns/latest'),opt('/summary/weekly')]);
       const d={ins,face,sig,rout,pat,week}; INSIGHTS_CACHE[base]=d; apply(d);
-    }catch(e:any){ if(!cached)setError(e?.message ?? 'Request failed'); }
+    }catch(e:any){ if(!cached)setError(plainError(e)); }
     finally{ setLoading(false); setRefreshing(false); }
   },[serverUrl,demoMode]);
 
@@ -3650,7 +3672,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
 
   if(error) return (
     <View style={{flex:1,alignItems:'center',justifyContent:'center',backgroundColor:C.bg,padding:32}}>
-      <Text style={{color:C.text,fontSize:18,fontWeight:'700',marginBottom:8}}>Cannot reach server</Text>
+      <Text style={{color:C.text,fontSize:18,fontWeight:'700',marginBottom:8}}>Could not load insights</Text>
       <Text style={{color:C.sub,fontSize:13,textAlign:'center',marginBottom:16}}>{error}</Text>
       <TouchableOpacity style={{backgroundColor:C.blue,paddingHorizontal:24,paddingVertical:12,borderRadius:12}} onPress={()=>load()}>
         <Text style={{color:'#fff',fontWeight:'700',fontSize:14}}>Retry</Text>
@@ -3702,7 +3724,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
 
             {res.status==='building' && (
               <View style={{marginHorizontal:16,backgroundColor:C.card,borderRadius:16,padding:18}}>
-                <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Building baseline</Text>
+                <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Learning what is normal</Text>
                 <Text style={{color:C.sub,fontSize:13,marginTop:6,lineHeight:19}}>
                   VIGIL learns {res.name}'s normal walking pattern before it can flag
                   meaningful change. {res.days_collected} of {res.days_needed} days collected.
@@ -3720,7 +3742,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
               <View style={{marginHorizontal:16,backgroundColor:C.card,borderRadius:16,padding:18}}>
                 <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Not enough recent activity</Text>
                 <Text style={{color:C.sub,fontSize:13,marginTop:6,lineHeight:19}}>
-                  A baseline exists, but only {res.recent_samples} readings were recorded in the
+                  VIGIL knows the usual pattern, but only {res.recent_samples} readings were recorded in the
                   last {res.recent_days} days. Insights resume once {res.name} is seen walking again.
                 </Text>
               </View>
@@ -3764,7 +3786,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
                       {it.z_score!==null && (
                         <Text style={{color:C.muted,fontSize:11,marginTop:3}}>
                           {plainRange(it.z_score)}
-                          {it.baseline_days?` \u00b7 ${it.baseline_days}-day baseline`:''}
+                          {it.baseline_days?` \u00b7 compared with ${it.baseline_days} days`:''}
                         </Text>
                       )}
 
@@ -3787,7 +3809,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
               <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>This Week</Text>
               {!!week.period&&<Text style={{color:C.muted,fontSize:11,marginTop:2}}>{week.period}</Text>}
             </View>
-            <TouchableOpacity onPress={()=>{Share.share({message:week.text}).catch(()=>{});}}
+            <TouchableOpacity hitSlop={SLOP} onPress={()=>{Share.share({message:week.text}).catch(()=>{});}}
               style={{paddingHorizontal:12,paddingVertical:7,borderRadius:10,
                       borderWidth:1,borderColor:C.blue+'66'}}>
               <Text style={{color:C.blue,fontSize:12,fontWeight:'700'}}>Share with family</Text>
@@ -3957,7 +3979,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
 
       {!!sig && Array.isArray(sig.signals) && sig.signals.length>0 && (
         <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:16,padding:16}}>
-          <Text style={{color:C.text,fontSize:15,fontWeight:'700',marginBottom:6}}>Health Signals</Text>
+          <Text style={{color:C.text,fontSize:15,fontWeight:'700',marginBottom:6}}>Health signals</Text>
           <Text style={{color:sig.flagged_count>=2?C.orange:C.sub,fontSize:13,lineHeight:19,marginBottom:14}}>
             {sig.summary}
           </Text>
@@ -4015,10 +4037,10 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
 
       {!!sig && sig.status!=='ready' && (
         <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:16,padding:16}}>
-          <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Health Signals</Text>
+          <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Health signals</Text>
           <Text style={{color:C.sub,fontSize:13,marginTop:6,lineHeight:19}}>
-            Collecting daily history. Physiological measures need about 10 days
-            before a personal norm can be established.
+            VIGIL is still learning. It needs about 10 days before it can say what is
+            usual for this person.
           </Text>
         </View>
       )}
@@ -4026,7 +4048,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
       {!!face && (
         <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:16,padding:16}}>
           <View style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
-            <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Facial Cues</Text>
+            <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Facial cues</Text>
             <View style={{backgroundColor:C.blue+'22',borderColor:C.blue+'55',borderWidth:1,
                           paddingHorizontal:8,paddingVertical:3,borderRadius:8}}>
               <Text style={{color:C.blue,fontSize:11,fontWeight:'700',letterSpacing:0.5}}>EXPERIMENTAL</Text>
@@ -4050,14 +4072,13 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
 
           <View style={{height:1,backgroundColor:C.border,marginVertical:12}}/>
           <Text style={{color:C.sub,fontSize:12,lineHeight:18}}>
-            Yawn frequency and eye-closure time are established fatigue indicators.
-            VIGIL is still collecting enough history to compare these against this
-            resident's own norm, so treat single readings as observations rather
-            than conclusions.
+            More yawning and longer eye closure can go with tiredness. VIGIL does not
+            yet know what is usual for this person, so one reading on its own does not
+            mean something is wrong.
           </Text>
           {face.perclos_samples!=null&&(
             <Text style={{color:C.muted,fontSize:11,marginTop:8}}>
-              {face.perclos_samples} eye-closure samples in the last hour
+              From {face.perclos_samples} looks at their eyes in the last hour
             </Text>
           )}
         </View>
@@ -4067,7 +4088,7 @@ function AIInsightsScreen({serverUrl,demoMode,people=[]}:{serverUrl:string;demoM
         <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:12,
                       borderWidth:1,borderColor:C.fill,padding:14}}>
           <Text style={{color:C.orange,fontSize:11,fontWeight:'700',letterSpacing:0.5,
-                        marginBottom:6,textTransform:'uppercase'}}>Wellness Monitoring Only</Text>
+                        marginBottom:6,textTransform:'uppercase'}}>Not a medical device</Text>
           <Text style={{color:C.sub,fontSize:12,lineHeight:18}}>{disclaimer}</Text>
         </View>
       )}
@@ -4170,7 +4191,7 @@ const DEMO_ALERTS:AlertEntry[] = [
              message:'Got up during the night after resting about 142 minutes'} },
   { id:1, alert_type:'health_signal', detected_at:demoIso(26), created_at:demoIso(26), seen:1,
     payload:{metric:'avg_speed',
-             message:'Walking speed 11% below 14-day baseline'} },
+             message:'Walking speed was 11% below the usual of the last 14 days'} },
 ];
 
 const DEMO_PERSONS:Person[] = [
@@ -4496,7 +4517,7 @@ function ZoneEditor({serverUrl,onClose}:{serverUrl:string;onClose:()=>void}){
             {zones.map((z,i)=>(
               <View key={i} style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingHorizontal:16,paddingVertical:13,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
                 <Text style={{color:C.text,fontSize:15}}>{z.label||'Furniture'}</Text>
-                <TouchableOpacity onPress={()=>setZones(zs=>zs.filter((_x,j)=>j!==i))}><Text style={{color:C.red,fontWeight:'700'}}>Remove</Text></TouchableOpacity>
+                <TouchableOpacity hitSlop={SLOP} onPress={()=>setZones(zs=>zs.filter((_x,j)=>j!==i))}><Text style={{color:C.red,fontWeight:'700'}}>Remove</Text></TouchableOpacity>
               </View>
             ))}
           </View>
@@ -4572,9 +4593,6 @@ export default function App() {
   // ── Sync ──
   const [syncing,setSyncing]           = useState(false);
   const [lastSync,setLastSync]         = useState<string|null>(null);
-  const [countdown,setCountdown]       = useState(AUTO_SYNC_SEC);
-  const [lastIns,setLastIns]           = useState<number|null>(null);
-  const [lastSkip,setLastSkip]         = useState<number|null>(null);
 
   // ── Data ──
   const [today,setToday]               = useState<DailySummary|null>(null);
@@ -4608,10 +4626,8 @@ export default function App() {
   const [rooms,setRooms]               = useState<Room[]>([]);
   const [activeRoomId,setActiveRoomId] = useState<string>('room_1');
   const [persons,setPersons]                 = useState<Person[]>([]);
-  const [personAlerts,setPersonAlerts]       = useState<PersonAlert[]>([]);
   const [showPersonModal,setShowPersonModal] = useState(false);
   const [pendingPersonAlert,setPendingPersonAlert] = useState<PersonAlert|null>(null);
-  const [namingPersonId,setNamingPersonId]   = useState<string|null>(null);
 
   // Demo Mode: populate every screen from canned data and stop all polling.
   // No request is issued at all, so there is nothing to time out or fail.
@@ -4624,7 +4640,6 @@ export default function App() {
     setPersons(DEMO_PERSONS);
     setCameraStatus(DEMO_CAMERA);
     setRooms(DEMO_ROOMS);
-    setPersonAlerts([]);
     setCameraFrame(null);
   },[]);
 
@@ -4647,7 +4662,7 @@ export default function App() {
         try{ await AX.post(`${u}/persons/alerts/${alertId}/resolve`,{},{timeout:6000}); }
         catch(_e){}
       }
-      setShowPersonModal(false); setPendingPersonAlert(null); setNamingPersonId(null);
+      setShowPersonModal(false); setPendingPersonAlert(null);
       fetchPersons();
     }catch(e:any){
       log('ERROR',`Merge failed: ${e?.message??String(e)}`);
@@ -4759,7 +4774,6 @@ export default function App() {
   // ── Refs ──
   const syncInFlight  = useRef(false);
   const autoTimer     = useRef<ReturnType<typeof setInterval>|null>(null);
-  const cntTimer      = useRef<ReturnType<typeof setInterval>|null>(null);
   const urlRef        = useRef(FALLBACK_URL);
   const prevFrame     = useRef<string|null>(null);
   // PRIVACY_VIEW_V1: show residents as stick figures by default; video only on request.
@@ -4966,7 +4980,6 @@ export default function App() {
       const now=Date.now();
       const list:PersonAlert[]=Array.isArray(r.data)
         ?r.data.filter((a:PersonAlert)=>!((snoozedRef.current[a.id]??0)>now)):[];
-      setPersonAlerts(list);
       if(list.length>0){
         setPendingPersonAlert(prev=>{
           if(!showPersonModal && !prev){
@@ -4993,7 +5006,7 @@ export default function App() {
     const here=mates.find(x=>x.id===hc?.siteId);
     Alert.alert(`Delete ${p.name??'this person'}?`,
       (mates.length>1&&here?`From ${here.name} only. The other rooms in ${homeLabel(here)} keep them. `:'')+
-      'Their walking history, baseline and appearance memory are removed. Past alerts stay. This cannot be undone.',[
+      'Their walking history, what is usual for them, and how they look are removed. Past alerts stay. This cannot be undone.',[
       {text:'Cancel',style:'cancel'},
       {text:'Delete',style:'destructive',onPress:async()=>{
         try{ await AX.post(`${url()}/persons/${p.id}/delete`,{},{timeout:8000}); }
@@ -5056,7 +5069,6 @@ export default function App() {
     }catch(e:any){log('ERROR',`Identify: ${e?.message}`);}
     setShowPersonModal(false);
     setPendingPersonAlert(null);
-    setNamingPersonId(null);
     setNewPersonName('');
     homeSyncRef.current?.();                       // HOMES_V1: the other rooms learn the name now
     await fetchPersons();
@@ -5077,7 +5089,8 @@ export default function App() {
       const who = await caregiverName();
       await AX.post(`${alertBase(site)}/alerts/${id}/ack`,{acknowledged_by:who});
       setAlerts(p=>p.map(a=>isAlert(a,id,site)?{...a,seen:1,acknowledged_by:who} as any:a));
-    }catch(e:any){
+    }catch(e:any){   // ACK_FAIL_V1: a tap that did not reach VIGIL must say so, or the family thinks it is handled
+      haptic('error');toast('Not recorded yet',{detail:`${plainError(e)} Then tap again.`,ms:6000});
       log('ERROR',`Could not acknowledge alert ${id}: ${e?.message??String(e)}`);
     }
   },[log,demoMode]);
@@ -5167,11 +5180,9 @@ export default function App() {
   useEffect(()=>{
     if(!initialized||jetsonOk!==true||demoMode)return;
     fetchDashboard();fetchAlerts();loadConfig();fetchRooms();
-    setCountdown(AUTO_SYNC_SEC);
-    // The per-second countdown re-rendered the whole app every second; removed.
     autoTimer.current=setInterval(()=>{if(!kbOpenRef.current)performSync(true);},AUTO_SYNC_SEC*1000);
     performSync(true);
-    return()=>{if(autoTimer.current)clearInterval(autoTimer.current);if(cntTimer.current)clearInterval(cntTimer.current);};
+    return()=>{if(autoTimer.current)clearInterval(autoTimer.current);};
   },[initialized,jetsonOk]); // eslint-disable-line
 
   useEffect(()=>{if(!jetsonOk||demoMode||showPersonModal)return;fetchCameraStatus();const id=setInterval(()=>{if(!kbOpenRef.current)fetchCameraStatus();},10000);return()=>clearInterval(id);},[jetsonOk,showPersonModal,fetchCameraStatus]);
@@ -5304,11 +5315,10 @@ export default function App() {
       if(!samples.length){if(!silent)log('WARN','No samples');return;}
       const target=watchUrl();                         // WATCH_SITE_V1: the watch owner's camera
       const r=await AX.post(`${target}/sync/healthkit`,{samples});
-      setLastIns(r.data?.inserted??0);setLastSkip(r.data?.skipped??0);
       setLastSync(new Date().toLocaleTimeString());
       log('OK',`Sync: +${r.data?.inserted??0}`);
       if(target===url())await fetchDashboard();
-    }catch(e:any){log('ERROR',`Sync: ${e?.message}`);if(!silent)Alert.alert('Sync Failed',e?.message);}
+    }catch(e:any){log('ERROR',`Sync: ${e?.message}`);if(!silent)Alert.alert('Could not update the watch data',plainError(e));}
     finally{setSyncing(false);syncInFlight.current=false;}
   },[initialized,jetsonOk,log,fetchDashboard]);
   // WATCH_SITE_V1: new watch numbers are sent the moment the app is opened, not up to a minute later
@@ -5337,7 +5347,7 @@ export default function App() {
         weightKg:kg!=null?String(kg):'',age:pAge.trim(),units:pUnits};
       await AsyncStorage.setItem(SK_PROFILE,JSON.stringify(profile));
       haptic('success');setSavedFlash(true);setTimeout(()=>setSavedFlash(false),2200);
-    }catch(e:any){Alert.alert('Save failed',`Could not reach VIGIL: ${e?.message}`);}
+    }catch(e:any){Alert.alert('Could not save',plainError(e));}
     finally{setSavingProfile(false);}
   };
 
@@ -5519,13 +5529,13 @@ export default function App() {
         {cameraFrame?(
           <>
             <LiveImage style={{width:w,height:h}} resizeMode="cover"/>
-            <TouchableOpacity
+            <TouchableOpacity hitSlop={SLOP}
               style={{position:'absolute',top:10,right:10,backgroundColor:'rgba(0,0,0,0.65)',borderRadius:6,flexDirection:'row',alignItems:'center',paddingHorizontal:8,paddingVertical:4,gap:5}}
               onPress={()=>setFullscreen(true)}>
               <Animated.View style={{width:6,height:6,borderRadius:3,backgroundColor:C.green,transform:[{scale:LIVE_PULSE}]}}/>
               <Text style={{color:'#fff',fontSize:11,fontWeight:'700',letterSpacing:1}}>LIVE</Text>
             </TouchableOpacity>
-            <TouchableOpacity
+            <TouchableOpacity hitSlop={SLOP}
               style={{position:'absolute',bottom:10,right:10,backgroundColor:'rgba(0,0,0,0.65)',borderRadius:8,paddingHorizontal:10,paddingVertical:5}}
               onPress={()=>setFullscreen(true)}>
               <Text style={{color:'#fff',fontSize:11,fontWeight:'600'}}>Expand</Text>
@@ -5543,7 +5553,7 @@ export default function App() {
             <View style={{position:'absolute',top:10,left:10,flexDirection:'row',backgroundColor:'rgba(0,0,0,0.65)',borderRadius:10,padding:2}}>
               {([['Video',false],['Figures',true]] as const).map(([lbl,pv])=>(
                 <TouchableOpacity key={lbl} onPress={()=>{if(privacyView!==pv)togglePrivacyView();}}
-                  style={{paddingHorizontal:10,paddingVertical:4,borderRadius:8,backgroundColor:privacyView===pv?'rgba(255,255,255,0.22)':'transparent'}}>
+                  hitSlop={{top:14,bottom:14}} style={{paddingHorizontal:10,paddingVertical:4,borderRadius:8,backgroundColor:privacyView===pv?'rgba(255,255,255,0.22)':'transparent'}}>
                   <Text style={{color:'#fff',fontSize:11,fontWeight:privacyView===pv?'700':'500'}}>{lbl}</Text>
                 </TouchableOpacity>))}
             </View>)}
@@ -5670,8 +5680,8 @@ export default function App() {
             <View style={{flex:1}}>
               <Text numberOfLines={1} style={{color:C.text,fontSize:18,fontWeight:'700',letterSpacing:-0.3}}>{head}</Text>
               <Text style={{color:C.sub,fontSize:13,marginTop:3,lineHeight:18}}>{sub}</Text>
-              {!!initError&&!demoMode&&watchEnabled&&<TouchableOpacity onPress={()=>Alert.alert('Apple Health is not connected',
-                `${initError}\n\nCamera monitoring does not depend on it. Apple Health only adds Apple Watch heart rate and sleep.`,
+              {!!initError&&!demoMode&&watchEnabled&&<TouchableOpacity hitSlop={SLOP} onPress={()=>Alert.alert('Apple Health is not connected',
+                'VIGIL could not read Apple Health. In the Health app, open Sharing, Apps, VIGIL and turn everything on.\n\nThe camera does not depend on it. Apple Health only adds heart rate and sleep from an Apple Watch.',
                 [{text:'Try again',onPress:()=>startHealthKit()},{text:'OK',style:'cancel'}])}>
                 <Text style={{color:C.orange,fontSize:12,fontWeight:'600',marginTop:6}}>Apple Health not connected</Text></TouchableOpacity>}
             </View>
@@ -5688,10 +5698,10 @@ export default function App() {
           <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.red+'1F',
                         borderRadius:16,padding:16,borderWidth:1,borderColor:C.red+'66'}}>
             <Text style={{color:C.red,fontSize:12,fontWeight:'700',letterSpacing:0.6}}>
-              FALL DETECTED · {timeAgo(a.detected_at).toUpperCase()}
+              FALL DETECTED, {timeAgo(a.detected_at).toUpperCase()}
             </Text>
             <Text style={{color:C.text,fontSize:20,fontWeight:'700',letterSpacing:-0.3,marginTop:6}}>
-              {(()=>{const pid=(a as any).person_id||(a as any).payload?.person_id;const rs=persons.filter(x=>x.is_resident);const nm=persons.find(x=>x.id===pid)?.name||(rs.length===1?rs[0].name:null)||residentName;return nm?`${nm} may have fallen`:'Someone may have fallen';})()}
+              {(()=>{const nm=alertWho(a,namedPeople,residentName).name;return nm?`${nm} may have fallen`:'Someone may have fallen';})()}
             </Text>
             {!!a.room&&<Text style={{color:C.text,fontSize:15,fontWeight:'600',marginTop:4}}>{a.room}</Text>}
             <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>
@@ -5884,7 +5894,7 @@ export default function App() {
       {watchHere&&(watchEnabled||demoMode)&&(
         <>
           <Text style={s.secHeader}>Apple Watch</Text>
-          {watchOwnerOk&&!demoMode&&<TouchableOpacity onPress={clearWatchOwner}
+          {watchOwnerOk&&!demoMode&&<TouchableOpacity hitSlop={SLOP} onPress={clearWatchOwner}
             style={{marginHorizontal:20,marginTop:-6,marginBottom:6}}><Text style={{color:C.muted,fontSize:12}}>Not {namedPeople.find(p=>p.id===watchOwner)?.name??'their'}'s watch? Tap to change.</Text></TouchableOpacity>}
           {today?.step_count==null&&today?.resting_hr==null&&today?.hrv_sdnn==null&&today?.sleep_hours==null&&(
             <Text style={{color:C.muted,fontSize:13,marginHorizontal:20,marginBottom:8,lineHeight:18}}>
@@ -5912,7 +5922,7 @@ export default function App() {
           </View>
         </>
       )}
-      {lastSync&&<Text style={{color:C.muted,fontSize:11,textAlign:'center',marginTop:12}}>Last synced {lastSync}  ·  +{lastIns??0} new</Text>}
+      {lastSync&&<Text style={{color:C.muted,fontSize:11,textAlign:'center',marginTop:12}}>Watch data updated at {lastSync}</Text>}
       <View style={{height:32}}/>
     </ScrollView>
   );
@@ -6062,7 +6072,7 @@ export default function App() {
             <TrendBar data={week('camera_gait_speed_ms')} label="Walking speed" unit="m/s" color={C.teal} dec={2}/>
             <TrendBar data={week('posture_score')} label="Posture" unit="/100" color={C.purple}/>
             <TrendBar data={week('camera_asymmetry_pct')} label="Step evenness" unit="% uneven" color={C.orange} dec={1}/>
-            <TrendBar data={week('stride_variability')} label="Step-Time Variation (lower is steadier)" unit="%" color={C.teal} dec={1}/>
+            <TrendBar data={week('stride_variability')} label="Step timing (lower is steadier)" unit="%" color={C.teal} dec={1}/>
             {watchIsResident&&history.some(r=>r.hrv_sdnn!=null)&&(
               <>
                 <Text style={s.secHeader}>Apple Watch</Text>
@@ -6100,16 +6110,16 @@ export default function App() {
     const p=a.payload||{};
     if(a.alert_type==='missed_fall')return'A caregiver reported a fall that VIGIL did not alert on. It is kept so that misses are counted honestly.';
     if(a.alert_type==='fall'&&p.source==='sensor')return`The ${String(p.where||'bathroom').toLowerCase()} sensor reported a possible fall. Check on them and confirm below that someone is responding.`;
-    if(a.alert_type==='fall')return'A fall was detected: a rapid change from upright to lying down outside a bed or sofa. Check on the resident and confirm below that someone is responding.';
+    if(a.alert_type==='fall')return'A fall was detected: a rapid change from upright to lying down outside a bed or sofa. Check on them and confirm below that someone is responding.';
     if(a.alert_type==='bed_sitting')return`Sat up in bed during the night after resting about ${p.rested_min??'?'} minutes, and may be about to stand. A check-in now can prevent a fall.`;
     if(a.alert_type==='bed_exit')return`Got up during the night after resting about ${p.rested_min??'?'} minutes. Many falls happen getting out of bed at night, so a quick check-in may be worthwhile.`;
-    if(a.alert_type==='stillness')return`No movement detected for over ${p.duration_min||'?'} minutes. This is outside the normal pattern for this resident.`;
+    if(a.alert_type==='stillness')return`No movement detected for over ${p.duration_min||'?'} minutes. That is longer than usual.`;
     if(a.alert_type==='health_signal'&&p.metric&&p.value!=null&&p.baseline!=null){
       const pct=p.baseline!==0?Math.round(Math.abs((p.value-p.baseline)/p.baseline)*100):0;
       const dir=p.value>p.baseline?'above':'below';
       // SIGNALS_V2_APP: signals now judge a finished day (p.day)
       const when=p.day?(()=>{try{return 'on '+new Date(p.day+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});}catch(_e){return 'yesterday';}})():'today';
-      return`${p.metric} ${when} (${Number(p.value).toFixed(1)}) was ${pct}% ${dir} this resident's 14-day baseline (${Number(p.baseline).toFixed(1)}).`;
+      return`${METRIC_WORDS[p.metric]||p.metric} ${when} (${Number(p.value).toFixed(1)}) was ${pct}% ${dir} usual (${Number(p.baseline).toFixed(1)}, from the 14 days before).`;
     }
     return p.message??'An alert was triggered by VIGIL.';
   };
@@ -6120,7 +6130,7 @@ export default function App() {
         <Text style={s.pageTitle}>Alerts</Text>
         <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:silentRooms.length?'No open alerts from the rooms that answered':'All clear'}</Text>
         {silentRooms.length>0&&<Text style={{color:C.orange,fontSize:13,marginTop:6,lineHeight:18}}>{`Could not reach ${silentRooms.join(', ')} just now. New alerts from there are not in this list.`}</Text>}
-        {alerts.length>0&&<TouchableOpacity accessibilityRole="button" style={{position:'absolute',right:16,top:14,padding:6}}
+        {alerts.length>0&&<TouchableOpacity accessibilityRole="button" hitSlop={SLOP} style={{position:'absolute',right:16,top:14,padding:6}}
           onPress={async()=>{   // CLEAR_ALERTS_V1 + UNDO_CLEAR_V1: clear at once, Undo for a few seconds instead of "Are you sure?"
             const openFalls=alerts.filter(a=>a.alert_type==='fall'&&!a.seen).length;
             if(openFalls&&!(await new Promise<boolean>(res=>Alert.alert(
@@ -6152,7 +6162,7 @@ export default function App() {
         <View style={s.empty}>
           <View style={s.emptyGlyph}><Check color={C.green} size={24}/></View>
           <Text style={s.emptyTxt}>No alerts</Text>
-          <Text style={s.emptySub}>Falls, stillness events, and health anomalies appear here</Text>
+          <Text style={s.emptySub}>Falls, long still periods and unusual changes will show here</Text>
         </View>
       ):alerts.map(a=>{
         const color = a.alert_type==='fall' ? C.red
@@ -6183,8 +6193,7 @@ export default function App() {
               <Text style={{color:C.muted,fontSize:12,flexShrink:1}} numberOfLines={1}>{a.room?`${a.room}, `:''}{timeAgo(a.detected_at)}</Text>
             </View>
             {(()=>{
-              const subj=namedPeople.find(p=>p.name===a.payload?.resident_name)??residentPerson;
-              const nm=subj?.name??a.payload?.resident_name??(residentName||null);
+              const {person:subj,name:nm}=alertWho(a,namedPeople,residentName);
               if(!nm)return null;
               return(
                 <View style={{flexDirection:'row',alignItems:'center',gap:8,marginTop:10}}>
@@ -6209,7 +6218,7 @@ export default function App() {
                       const r=await AX.get(`${alertBase(a.site_id)}/alerts/${a.id}/replay`,{timeout:8000});
                       if(r.data?.available&&Array.isArray(r.data.frames)&&r.data.frames.length>1){setReplayMsg(null);setReplayFrames(r.data.frames);}
                       else{setReplayFrames([]);setReplayMsg('No replay was saved for this fall. Replays are kept for falls detected after this feature was added.');}
-                    }catch(_e){setReplayFrames([]);setReplayMsg('Could not load the replay. Check the connection to the monitoring unit.');}
+                    }catch(_e){setReplayFrames([]);setReplayMsg('Could not load the replay. Check the internet and try again.');}
                   }} style={{flex:a.seen?1:0,paddingHorizontal:18,borderRadius:100,paddingVertical:11,alignItems:'center',borderWidth:1,borderColor:C.border}}>
                     <Text style={{color:C.text,fontSize:14,fontWeight:'600'}}>Replay</Text>
                   </TouchableOpacity>
@@ -6237,9 +6246,8 @@ export default function App() {
             </View>
             {isExp&&(
               <View style={{marginTop:8,gap:3}}>
-                <Text style={{color:C.sub,fontSize:11}}>{new Date(a.detected_at).toLocaleString()}</Text>
-                {Object.entries(a.payload||{}).map(([k,v])=>(
-                  <Text key={k} style={{color:C.sub,fontSize:11}}>{k}: {String(v)}</Text>
+                {alertDetails(a).map(([k,v])=>(
+                  <Text key={k} style={{color:C.sub,fontSize:13,lineHeight:19}}>{k}: {v}</Text>
                 ))}
               </View>
             )}
@@ -6347,7 +6355,7 @@ export default function App() {
             <Text style={{color:C.blue,fontSize:15}}>Set up the box for {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'this camera'} (VIGIL-{cloud.siteId})</Text>
             <Text style={{color:C.muted,fontSize:12,marginTop:2}}>New Wi-Fi, new house, or a new camera. For another camera, tap it above first.</Text></TouchableOpacity>}
           <TouchableOpacity style={[s.btnPrimary,{marginTop:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}
-            onPress={()=>Alert.alert('Sign out of VIGIL Cloud?','The app will go back to your local VIGIL server.',[{text:'Cancel',style:'cancel'},{text:'Sign out',style:'destructive',onPress:()=>{AsyncStorage.removeItem('vigil_push_paused').catch(()=>{});disablePush(cloud).finally(()=>{AX.post(`${cloud.gateway}/auth/logout`).catch(()=>{});enterCloud(null);});}}])}>
+            onPress={()=>Alert.alert('Sign out of VIGIL Cloud?','VIGIL keeps watching. This phone stops getting alerts until you sign in again.',[{text:'Cancel',style:'cancel'},{text:'Sign out',style:'destructive',onPress:()=>{AsyncStorage.removeItem('vigil_push_paused').catch(()=>{});disablePush(cloud).finally(()=>{AX.post(`${cloud.gateway}/auth/logout`).catch(()=>{});enterCloud(null);});}}])}>
             <Text style={[s.btnPrimaryTxt,{color:C.red}]}>Sign out</Text>
           </TouchableOpacity>
         </View>
@@ -6360,13 +6368,13 @@ export default function App() {
       <View style={[s.card,{marginHorizontal:16,marginTop:16,alignItems:'center',paddingVertical:28}]}>
         <View style={{width:16,height:16,borderRadius:8,marginBottom:12,backgroundColor:jetsonOk===true?C.green:jetsonOk===false?C.red:C.sub}}/>
         <Text style={{color:C.text,fontSize:17,fontWeight:'700',marginBottom:4}}>
-          {jetsonOk===true?'Connected to VIGIL Server':jetsonOk===false?'Server Unreachable':'Checking...'}
+          {jetsonOk===true?'Connected to VIGIL':jetsonOk===false?'Cannot reach VIGIL':'Checking...'}
         </Text>
         <Text style={{color:C.sub,fontSize:13}}>{serverIp} · Port {serverPort}</Text>
-        {serverVersion&&<Text style={{color:C.muted,fontSize:11,marginTop:4}}>Server {serverVersion}</Text>}
+        {serverVersion&&<Text style={{color:C.muted,fontSize:11,marginTop:4}}>Version {serverVersion}</Text>}
       </View>
       <TouchableOpacity style={[{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,marginHorizontal:16,marginTop:16,backgroundColor:C.card,borderRadius:12}]} onPress={()=>setAdvancedOpen(p=>!p)}>
-        <Text style={{color:C.text,fontSize:15}}>Advanced Connection Settings</Text>
+        <Text style={{color:C.text,fontSize:15}}>Connection settings</Text>
         <Text style={{color:C.sub,fontSize:13}}>{advancedOpen?'Hide':'Show'}</Text>
       </TouchableOpacity>
       {advancedOpen&&(
@@ -6428,13 +6436,13 @@ export default function App() {
         </View>
         {(cameraStatus?.person_count??0)>1&&(
           <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:1,borderTopColor:C.hair}}>
-            <Text style={{color:C.text,fontSize:15}}>People in Frame</Text>
-            <Text style={{color:C.orange,fontSize:14,fontWeight:'500'}}>{String(cameraStatus?.person_count)} · tracking largest</Text>
+            <Text style={{color:C.text,fontSize:15}}>People in view</Text>
+            <Text style={{color:C.orange,fontSize:14,fontWeight:'500'}}>{String(cameraStatus?.person_count)}</Text>
           </View>
         )}
         <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:1,borderTopColor:C.hair}}>
-          <Text style={{color:C.text,fontSize:15}}>Frame rate</Text>
-          <Text style={{color:C.sub,fontSize:14,fontWeight:'500'}}>{cameraStatus?.fps!=null?`${cameraStatus.fps.toFixed(1)} fps`:'—'}</Text>
+          <Text style={{color:C.text,fontSize:15}}>Video</Text>
+          <Text style={{color:C.sub,fontSize:14,fontWeight:'500'}}>{!cameraStatus?.online||cameraStatus?.fps==null?'—':cameraStatus.fps>=8?'Smooth':cameraStatus.fps>=4?'A little slow':'Slow, check the Wi-Fi'}</Text>
         </View>
       </View>
       <Text style={s.secHeader}>Live view</Text>
@@ -6464,14 +6472,14 @@ export default function App() {
               <View style={{flexDirection:'row',alignItems:'center',gap:10,flex:1,minWidth:0}}>
                 <PersonAvatar personId={p.id} name={p.name} serverUrl={urlRef.current} size={48} isResident={!!p.is_resident}/>
                 <View style={{flex:1,minWidth:0}}>
-                  <Text style={{color:C.text,fontSize:14,fontWeight:'600'}} numberOfLines={1} ellipsizeMode="tail">{p.name??'Unidentified Person'}</Text>
+                  <Text style={{color:C.text,fontSize:14,fontWeight:'600'}} numberOfLines={1} ellipsizeMode="tail">{p.name??'Someone not named yet'}</Text>
                   <Text style={{color:C.sub,fontSize:11,marginTop:2}} numberOfLines={1} ellipsizeMode="tail">
                     {p.away?'Away':p.is_resident?'Resident':'Visitor'}{p.height_cm?` · ${fmtHeight(p.height_cm,pUnits)}`:''}{p.name?' · Tap for trends':''}
                   </Text>
                 </View>
               </View>
               {!p.name?(
-                <TouchableOpacity
+                <TouchableOpacity hitSlop={SLOP}
                   style={{backgroundColor:C.green,paddingHorizontal:12,paddingVertical:6,borderRadius:8}}
                   onPress={()=>{
                     setPendingPersonAlert({id:0,alert_type:'manual',room_id:'room_1',person_ids:[p.id],resolved:0,created_at:''});
@@ -6521,7 +6529,7 @@ export default function App() {
             const n=r.data?.phones;
             if(r.data?.status==='ok')Alert.alert('Test alert sent',n?`Sent to ${n} phone${n===1?'':'s'}. It should arrive within a few seconds.`:'It should arrive within a few seconds.');
             else Alert.alert('No phone has alerts on yet','Turn them on in Settings, Account: "Get alerts on this phone". Everyone on this camera also gets alerts by email.');
-          }catch(e:any){Alert.alert('Could not send',e?.message||'Check the connection and try again.');}
+          }catch(e:any){Alert.alert('Could not send',plainError(e));}
         }}>
         <Text style={[s.btnPrimaryTxt,{color:C.text}]}>Send a test alert</Text>
       </TouchableOpacity>
@@ -6595,12 +6603,12 @@ export default function App() {
         <View style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:1,borderTopColor:C.hair}}><Text style={{color:C.text,fontSize:15}}>Apple Health</Text><Text style={{color:initialized?C.green:initError?C.orange:C.sub,fontSize:14,fontWeight:'500'}}>{initialized?'Connected':initError?'Not connected':'Starting'}</Text></View>
         <View style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:1,borderTopColor:C.hair}}><Text style={{color:C.text,fontSize:15}}>Rooms</Text><Text style={{color:C.sub,fontSize:14,fontWeight:'500'}}>{String(rooms.length||1)}</Text></View>
       </View>
-      <Text style={s.secHeader}>Apple Watch sync</Text>
+      <Text style={s.secHeader}>Apple Watch</Text>
       <View style={[s.card,{marginHorizontal:16}]}>
         <TouchableOpacity style={[s.btnPrimary,{opacity:syncing||!initialized||!jetsonOk?0.5:1}]} onPress={()=>performSync(false)} disabled={syncing||!initialized||jetsonOk!==true}>
-          {syncing?<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8}}><ActivityIndicator color="#000" size="small"/><Text style={s.btnPrimaryTxt}>Syncing...</Text></View>:<Text style={s.btnPrimaryTxt}>Sync Apple Watch Now</Text>}
+          {syncing?<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8}}><ActivityIndicator color="#000" size="small"/><Text style={s.btnPrimaryTxt}>Updating...</Text></View>:<Text style={s.btnPrimaryTxt}>Update watch data now</Text>}
         </TouchableOpacity>
-        {lastSync&&<Text style={{color:C.muted,fontSize:11,textAlign:'center',marginTop:8}}>Last synced {lastSync}  ·  +{lastIns??0} new  ·  {lastSkip??0} skipped</Text>}
+        {lastSync&&<Text style={{color:C.muted,fontSize:11,textAlign:'center',marginTop:8}}>Updated at {lastSync}</Text>}
       </View>
       <Text style={s.secHeader}>Diagnostics</Text>
       <View style={s.settGrp}>
@@ -6619,10 +6627,10 @@ export default function App() {
           </View>
         )}
         <TouchableOpacity style={{flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:14,borderTopWidth:1,borderTopColor:C.hair}}
-          onPress={()=>Alert.alert('Reset Onboarding','This will delete all saved settings and restart the setup flow.',
+          onPress={()=>Alert.alert('Start setup again?','This phone forgets its saved settings and opens the first setup screen. The camera and everyone in it stay as they are.',
             [{text:'Cancel',style:'cancel'},{text:'Reset',style:'destructive',onPress:async()=>{await (AsyncStorage as any).multiRemove([SK_ONBOARDING,SK_PROFILE,SK_SERVER]);setOnboarding(true);}}])}>
-          <Text style={{color:C.red,fontSize:15}}>Reset Onboarding</Text>
-          <Text style={{color:C.muted,fontSize:13}}>Restart setup</Text>
+          <Text style={{color:C.red,fontSize:15}}>Start setup again</Text>
+          <Text style={{color:C.muted,fontSize:13}}>This phone only</Text>
         </TouchableOpacity>
       </View>
       <View style={{height:32}}/>
@@ -6635,7 +6643,7 @@ export default function App() {
         <CameraPickerButton cfg={cloud} onPick={switchSite}/></View>
       <View style={{flexDirection:'row',borderBottomWidth:1,borderBottomColor:C.border,paddingHorizontal:16}}>
         {(['resident','server','camera','support'] as SettingTab[]).map(t=>(
-          <TouchableOpacity key={t} style={{flex:1,alignItems:'center',paddingVertical:10}} onPress={()=>setSettingsTab(t)}>
+          <TouchableOpacity key={t} style={{flex:1,alignItems:'center',justifyContent:'center',minHeight:44}} onPress={()=>setSettingsTab(t)}>
             <Text style={{color:settingsTab===t?C.green:C.sub,fontSize:14,fontWeight:'600'}}>{({resident:'Person',server:'Account',camera:'Camera',support:'Help'} as any)[t]||t}</Text>
             {settingsTab===t&&<View style={{position:'absolute',bottom:0,left:0,right:0,height:2,backgroundColor:C.green}}/>}
           </TouchableOpacity>
@@ -6794,7 +6802,7 @@ export default function App() {
           ):(
             <Text style={{color:C.muted,fontSize:16}}>No camera feed</Text>
           )}
-          <TouchableOpacity
+          <TouchableOpacity hitSlop={SLOP}
             style={{position:'absolute',top:56,right:20,backgroundColor:'rgba(0,0,0,0.7)',borderRadius:20,paddingHorizontal:16,paddingVertical:8}}
             onPress={()=>setFullscreen(false)}>
             <Text style={{color:'#fff',fontSize:14,fontWeight:'700'}}>Close</Text>
@@ -6921,7 +6929,7 @@ export default function App() {
         {selectedPerson&&(
           <PersonDetailScreen demoMode={demoMode}
             personId={selectedPerson.id}
-            personName={selectedPerson.name??'Unidentified Person'}
+            personName={selectedPerson.name??'Someone not named yet'}
             serverUrl={urlRef.current}
             onClose={()=>setSelectedPerson(null)}
           />
@@ -6937,7 +6945,7 @@ export default function App() {
             <Text style={{color:C.orange,fontSize:11,fontWeight:'700',flex:1,letterSpacing:0.3}}>
               DEMO MODE — sample data, not a live system
             </Text>
-            <TouchableOpacity onPress={exitDemo}
+            <TouchableOpacity hitSlop={SLOP} onPress={exitDemo}
               style={{paddingHorizontal:10,paddingVertical:4,borderRadius:8,
                       borderWidth:1,borderColor:C.orange+'77'}}>
               <Text style={{color:C.orange,fontSize:11,fontWeight:'700'}}>Exit</Text>
