@@ -3039,10 +3039,51 @@ function TeachWhoScreen({serverUrl,units,onClose}:{serverUrl:string;units:'us'|'
 type BLMeasure={key:string;label:string;unit:string;dec:number;higherWorse?:boolean;why:string;
   series:{date:string;v:number|null}[]};
 const BL_MIN_DAYS=5;
+// LOCAL_DAY_V1: a day as this phone counts it. toISOString is UTC, which starts "today" at 4 pm in Seattle.
+export const localDay=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const blMedian=(a:number[])=>{const b=[...a].sort((x,y)=>x-y);const n=b.length;return n%2?b[(n-1)/2]:(b[n/2-1]+b[n/2])/2;};
+// WALK_TREND_V1: a slow change over weeks. "Usual" is the last 30 days and moves along with a slow decline, so
+// this compares the last 2 weeks with the 4 weeks that ended a month ago. A change counts only when it is at least
+// 5 cm/s (the smallest walking-speed change studies treat as meaningful) and clearly larger than the person's own
+// day-to-day spread. It describes; it never predicts a fall.
+const WT_MIN_DAYS=5, WT_MIN_CHANGE=0.05;
+export function walkTrend(days:{date:string;avg_speed?:number|null}[],now=new Date()){
+  const ago=(n:number)=>localDay(new Date(now.getFullYear(),now.getMonth(),now.getDate()-n,12));
+  const pts=days.filter(d=>/^\d{4}-\d\d-\d\d$/.test(d.date)&&typeof d.avg_speed==='number'&&isFinite(d.avg_speed)&&d.avg_speed>0);
+  const pick=(from:number,to:number)=>pts.filter(d=>d.date>ago(from)&&d.date<=ago(to)).map(d=>d.avg_speed as number);
+  const recent=pick(14,0), earlier=pick(56,28);
+  const base={recentDays:recent.length,earlierDays:earlier.length};
+  if(recent.length<WT_MIN_DAYS||earlier.length<WT_MIN_DAYS)return{status:'learning' as const,before:null,now:null,...base};
+  const vr=(a:number[])=>{const m=a.reduce((x,y)=>x+y,0)/a.length;return a.reduce((x,y)=>x+(y-m)**2,0)/(a.length-1);};
+  const was=blMedian(earlier), is=blMedian(recent), diff=is-was;
+  const noise=2*Math.sqrt(vr(recent)/recent.length+vr(earlier)/earlier.length);
+  const clear=Math.abs(diff)>=WT_MIN_CHANGE&&Math.abs(diff)>noise;
+  return{status:!clear?'steady' as const:diff<0?'slower' as const:'faster' as const,before:was,now:is,...base};
+}
+function WalkTrendCard({name,days,onlyIfChanged}:{name:string;days:PersonTrendDay[];onlyIfChanged?:boolean}){
+  const t=walkTrend(days);
+  if(onlyIfChanged&&t.status!=='slower')return null;
+  const was=t.before?.toFixed(2), is=t.now?.toFixed(2);
+  const head=t.status==='learning'?'Still learning':t.status==='steady'?'About the same':t.status==='slower'?'Slower than before':'Faster than before';
+  const body=t.status==='learning'
+    ?`This compares the last 2 weeks with a month earlier. It needs ${WT_MIN_DAYS} days of walking in each. So far: ${Math.min(t.recentDays,14)} recent, ${t.earlierDays} earlier.`
+    :t.status==='steady'?`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks. The difference is within their normal day to day.`
+    :t.status==='slower'?`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks. A slow change is easy to miss from one day to the next. It is worth asking how they feel and telling their doctor.`
+    :`${name} walked at ${was} m/s a month or two ago and ${is} m/s in the last 2 weeks.`;
+  return(
+    <View style={{marginHorizontal:16,marginBottom:12,backgroundColor:C.card,borderRadius:16,padding:16}}>
+      <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+        <View style={{width:8,height:8,borderRadius:4,backgroundColor:t.status==='slower'?C.orange:t.status==='learning'?C.muted:C.green}}/>
+        <Text style={{color:C.sub,fontSize:13,fontWeight:'600'}}>Walking over two months</Text>
+      </View>
+      <Text style={{color:C.text,fontSize:18,fontWeight:'700',marginTop:8}}>{head}</Text>
+      <Text style={{color:C.sub,fontSize:13,lineHeight:19,marginTop:6}}>{body}</Text>
+      {t.status!=='learning'&&<Text style={{color:C.muted,fontSize:12,lineHeight:17,marginTop:8}}>Only for this camera. If the camera was moved in that time, the two numbers cannot be compared.</Text>}
+    </View>);
+}
 function blEvaluate(m:BLMeasure){
   const today=new Date();const wk=new Date(today);wk.setDate(today.getDate()-6);
-  const cut=wk.toISOString().slice(0,10);
+  const cut=localDay(wk);
   const pts=m.series.filter(x=>x.v!=null&&isFinite(x.v as number)) as {date:string;v:number}[];
   const before=pts.filter(x=>x.date<cut).slice(-30).map(x=>x.v);
   const week=pts.filter(x=>x.date>=cut).map(x=>x.v);
@@ -3231,7 +3272,7 @@ function PersonDetailScreen({
   if(embedded){
     if(pdLoading)return <View style={{paddingVertical:40,alignItems:'center'}}><ActivityIndicator color={C.green}/></View>;
     const cutoff=new Date(); cutoff.setDate(cutoff.getDate()-6);
-    const cut=cutoff.toISOString().slice(0,10);
+    const cut=localDay(cutoff);
     const wk=trends.filter(t=>t.date>=cut);
     const watchAll=[...(watchHistory??[])].sort((a,b)=>a.date<b.date?-1:1);
     const watchWk=watchAll.filter(r=>r.date>=cut&&(r.step_count!=null||r.resting_hr!=null||r.hrv_sdnn!=null||r.sleep_hours!=null));
@@ -3248,6 +3289,7 @@ function PersonDetailScreen({
         </View>}
         {view==='week'?(
           <>
+          <WalkTrendCard name={personName} days={trends} onlyIfChanged/>
           {wk.length===0?(
             <View style={{alignItems:'center',paddingVertical:36}}>
               <Text style={{color:C.sub,fontSize:15}}>No walking recorded this week</Text>
@@ -3278,7 +3320,7 @@ function PersonDetailScreen({
               const ser=(k:'avg_speed'|'avg_cadence'|'avg_posture'|'avg_asymmetry')=>trends.map(t=>({date:t.date,v:t[k]}));
               const wser=(k:'resting_hr'|'hrv_sdnn'|'sleep_hours')=>watchAll.map(r=>{const v=r[k];return{date:r.date,v:(typeof v==='number'&&isFinite(v)&&v>0)?v:null};});
               const hasWatch=watchAll.some(r=>r.resting_hr!=null||r.hrv_sdnn!=null||r.sleep_hours!=null);
-              return <BaselineView name={personName} measures={[
+              return <><WalkTrendCard name={personName} days={trends}/><BaselineView name={personName} measures={[
                 {key:'speed',label:'Walking speed',unit:'m/s',dec:2,why:BL_WHY.speed,series:ser('avg_speed')},
                 {key:'cadence',label:'Steps per minute',unit:'steps/min',dec:0,why:BL_WHY.cadence,series:ser('avg_cadence')},
                 {key:'posture',label:'Posture',unit:'/100',dec:0,why:BL_WHY.posture,series:ser('avg_posture')},
@@ -3289,7 +3331,7 @@ function PersonDetailScreen({
                   {key:'sleep',label:'Sleep',unit:'h',dec:1,why:BL_WHY.sleep,series:wser('sleep_hours')},
                 ]:[]),
               ]} groups={hasWatch?[{title:'Walking',keys:['speed','cadence','posture','asym']},
-                                   {title:`${personName}'s Apple Watch`,keys:['rhr','hrv','sleep']}]:undefined}/>;
+                                   {title:`${personName}'s Apple Watch`,keys:['rhr','hrv','sleep']}]:undefined}/></>;
             })()}
           </>
         )}
@@ -3304,9 +3346,9 @@ function PersonDetailScreen({
         <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:20,paddingTop:12,paddingBottom:8}}>
           <View>
             <Text style={{color:C.text,fontSize:28,fontWeight:'700'}}>{personName}</Text>
-            <Text style={{color:C.sub,fontSize:13,marginTop:2}}>Individual trend history</Text>
+            <Text style={{color:C.sub,fontSize:13,marginTop:2}}>Their own trends</Text>
           </View>
-          <TouchableOpacity onPress={onClose} style={{backgroundColor:C.card,borderRadius:20,width:36,height:36,alignItems:'center',justifyContent:'center'}}>
+          <TouchableOpacity onPress={onClose} style={{backgroundColor:C.card,borderRadius:22,paddingHorizontal:16,minHeight:44,alignItems:'center',justifyContent:'center'}}>
             <Text style={{color:C.text,fontSize:16}}>Close</Text>
           </TouchableOpacity>
         </View>
@@ -4126,11 +4168,11 @@ function demoIso(hoursAgo:number):string{
 
 // Person detail demo data. The final days drift downward on purpose so
 // the detail screen shows the kind of change VIGIL exists to surface.
-const DEMO_PTRENDS:PersonTrendDay[] = Array.from({length:14},(_,i):PersonTrendDay=>{
-  const drift = i>=10 ? (i-9)*0.035 : 0;
+const DEMO_PTRENDS:PersonTrendDay[] = Array.from({length:60},(_,i):PersonTrendDay=>{   // WALK_TREND_V1: two months, slowing in the last two weeks
+  const drift = i>=56 ? (i-55)*0.035 : i>=46 ? 0.07 : 0;
   const w=(n:number,a:number)=>+(n+((i%3)-1)*a).toFixed(2);
   return {
-    date: demoDate(13-i),
+    date: demoDate(59-i),
     avg_speed: +(w(1.14,0.04)-drift).toFixed(2),
     avg_cadence: +(w(95.7,2.6)-drift*40).toFixed(1),
     avg_posture: w(43.7,3.2),

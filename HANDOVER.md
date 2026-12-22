@@ -4,15 +4,34 @@ Update this file at the end of every working session (goal, state, decisions, ne
 so the next session (person or agent) can start from here instead of from memory.
 
 ## Goal right now
-Pilot-ready for test homes (docs/PILOT.md). Weekend labs: fall_lab (day and night, with video),
-identity_lab, pose_compare on the home Jetson; results decide the next pipeline work.
+Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
+night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
-## State (build 18, December 2026)
-- App build 18 adds: crash catching for JavaScript and iOS crashes with breadcrumbs and a "what were you
-  doing?" sheet (LEVEL3_V1, CRASH_CATCH_V1); SF Symbols (SF_SYMBOLS_V1); native page sheets
-  (NATIVE_SHEETS_V1); in-place results and Undo instead of alerts (TOAST_V1, UNDO_CLEAR_V1); haptics on
-  real moments (HAPTICS_V1); text size, VoiceOver roles, Reduce Motion (ACCESSIBILITY_V1); cards without
-  outlines and continuous corners (NATIVE_LISTS_V1); sign-in remembers the last email (LAST_USED_V1).
+## State (2026-12-22)
+- `stable` = 449181a (HOMES_V1 + HOME_SYNC_V2). `main` is ahead, waiting for "ship it": SETTINGS_FREE_V1 backend
+  (63ec46e) and everything under "Morning of 2026-12-22". App build 23 is on main; build 22 was compiled by the owner.
+- What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).
+
+### Morning of 2026-12-22 (main, app build 23, not shipped)
+App:
+- ALERT_WHO_V1: a fall alert put the resident's name on it even when VIGIL did not know who fell, and whole-room
+  numbers showed one person's photo. Now a name only when the alert says who or only one person lives there.
+- ALERT_DETAILS_V1: "Details" showed raw fields (hip_drop_pct, z_score). Now plain lines.
+- ACK_FAIL_V1: a failed "I am checking on them" was silent. Now it says so and the fall stays open.
+- PLAIN_ERROR_V1: no status codes or library messages on screen. TAP_AREA_V1: small text buttons get 44 pt.
+- WALK_TREND_V1: last 2 weeks of walking speed against the 4 weeks that ended a month ago, because a rolling
+  30-day "usual" moves along with a slow decline and hides it. Descriptive only, never a fall prediction.
+- LOCAL_DAY_V1: "last 7 days" used UTC days on a person's page (one day short every evening in Seattle).
+- Plain words on Settings, Trends and Insights; unused code removed; tests/Alerts, WalkTrend, and the template
+  App test, which had never been able to run. CI runs all of ios-app/__tests__.
+Cloud:
+- RESPONDER_V1: when someone taps "I am checking on them" or says how a fall turned out, everyone else on that
+  camera gets a push. tests/test_responder.py.
+- DISK_WATCH_V1: disk use of the cloud server is in the daily email. BACKUP_V1: cloud/backup.py, by hand only.
+
+### Before that
+- App build 18 to 22: LEVEL3_V1, CRASH_CATCH_V1, SF_SYMBOLS_V1, NATIVE_SHEETS_V1, TOAST_V1, UNDO_CLEAR_V1,
+  HAPTICS_V1, ACCESSIBILITY_V1, NATIVE_LISTS_V1, LAST_USED_V1, HOMES_V1, HOME_SYNC_V2, SETTINGS_FREE_V1.
 - Cloud: crashes, errors and 500s grouped into issues (ISSUES_V1), /triage/issues for the triage agent,
   issues in the daily digest, `vigilctl issues` and `vigilctl triage-token`.
 - Security review fixes (SECURITY_V1): proxy path cleaned before the privacy-lock check; pipeline-only
@@ -24,7 +43,7 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 - Repo guardrails: CLAUDE.md, DESIGN.md, docs/PILOT.md, docs/TRIAGE_AGENT.md, .claude/agents/
   (debugger, reviewer), CI on every push (.github/workflows/ci.yml), tools/check_secrets.sh.
 
-- Homes (HOMES_V1, on main, not shipped): cameras sharing a home name and an owner are one home.
+- Homes (HOMES_V1, shipped): cameras sharing a home name and an owner are one home.
   Gateway: /auth/home/<site>/sync (people shared across every camera; renames follow; a person removed
   from one room is not put back; runs every 5 min and when a camera joins a home), /auth/home/<site>/alerts
   (one list, each alert with its room), /auth/home/<site>/people (where everyone was last seen),
@@ -39,16 +58,12 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
   service untouched), jetson-backend/vigil_botsort.yaml (candidate only). Plan: docs/LABS.md. Research and
   sources: docs/MODEL_RESEARCH.md.
 
-- HOMES_V1 first version shipped 10ba878 on 2026-12-21. Review the same day found and fixed (main, needs
-  "ship it"): a copied person showed as "seen" in a room no camera saw them in; a room that did not answer lost its
-  alerts from the list; overlapping syncs, merges and a reset camera could be taken for removals. App build 20.
-  tests/test_homes_real.py runs Homes against two real camera servers.
+- tests/test_homes_real.py runs Homes against two real camera servers.
 
-- HOME_SYNC_V2 (main, app build 21, not shipped): someone already on two cameras kept two photos and two sets of
+- HOME_SYNC_V2 (shipped 449181a with the privacy page): someone already on two cameras kept two photos and two sets of
   details; now one value per field for the home, the room where it changed wins, first time the largest photo.
   Confirmed face templates are shared (checked against everyone else before learning). /auth/home/<site>/today adds
   minutes over rooms. App: the chosen person stays chosen between rooms, one step to join cameras into a home.
-  MUST ship together with the privacy page change (branch home-sharing in the website repo).
 
 - SETTINGS_FREE_V1 (main, app build 22; its gateway and server parts not shipped): Settings, Camera, "Change your setup"
   reopens each part of setup (home and room, people and details, consent, privacy); a new camera asks which home it is
@@ -69,16 +84,17 @@ identity_lab, pose_compare on the home Jetson; results decide the next pipeline 
 - /internal/push shares the gateway's threads with live video; move it to its own process.
 
 ## Shipped
-- 9699be0 (build 18 backend, security fixes, CI) shipped to stable on 2026-12-03 evening; home Jetson
-  updated to 9699be0 the same evening.
+- 9699be0 2026-12-03 (build 18 backend, security fixes, CI); 10ba878 and 10fd357 2026-12-21 (HOMES_V1 and its
+  fixes); 449181a 2026-12-21 (HOME_SYNC_V2). The home Jetson runs `main`, last updated to 63ec46e.
 
 ## Next steps
-1. Owner: build 18 on the Mac (files in place, verified by md5), TestFlight, then the phone checks.
-2. Owner: `vigilctl triage-token` on the cloud server; give the key to the scheduled triage task.
-3. Labs this weekend; send the tarballs and scores.
-4. After the labs: native navigation branch; cross-camera combined person metrics; share each person's
-   learned face embeddings between cameras of one home (today only the enrolment photo is copied).
-5. Owner: "ship it" for the HOMES_V1 fixes, then build 20.
+1. Owner: "ship it" for main, then build 23 on the Mac and TestFlight.
+2. Labs today; send the tarballs and tables (docs/LABS.md).
+3. Owner decisions, each explained in the product research file: talk through the camera, Apple Critical Alerts
+   request, "privacy time" the person being watched controls, nightly backups and how long to keep them.
+4. After the labs: the ranked model work in docs/LABS.md; native navigation branch; remove the unused helpers in
+   activity_monitor.py (dedup_persons, smoothed_person_count, select_main_person, px_to_m), left alone so the
+   labs measure exactly today's pipeline.
 
 ## What failed before (do not repeat)
 - Copies to the Mac that did not land: always verify md5 or grep before the owner builds.
