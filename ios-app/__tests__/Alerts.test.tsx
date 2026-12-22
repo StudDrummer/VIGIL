@@ -24,7 +24,7 @@ const mockAlerts = [
   {id: 8, alert_type: 'health_signal', detected_at: new Date().toISOString(), seen: 0, site_id: 'home01', room: 'Living room', key: 'home01:8',
     payload: {metric: 'Longest still period', day: '2026-12-21', value: 95, baseline: 40, unit: 'min', z_score: 3.1, who: 'Everyone at home', message: 'x'}},
 ];
-const mockNet = {ackFails: false, newPerson: false, saveFails: false};
+const mockNet = {ackFails: false, newPerson: false, saveFails: false, contact: ''};
 const mockReply = (url: string): any => {
   if (url.endsWith('/ack') && mockNet.ackFails) throw new Error('Network Error');
   if (/\/(identify|merge)$/.test(url) && mockNet.saveFails) throw new Error('Network Error');
@@ -37,7 +37,7 @@ const mockReply = (url: string): any => {
   if (url.endsWith('/overview')) return {rooms: []};
   if (url.endsWith('/members')) return {my_role: 'owner', members: []};
   if (url.endsWith('/health')) return {status: 'ok'};
-  if (url.endsWith('/config')) return {resident_name: 'Shivani'};
+  if (url.endsWith('/config')) return {resident_name: 'Shivani', emergency_phone: mockNet.contact || null};
   if (url.endsWith('/persons')) return [{id: 'a1', name: 'Shivani', is_resident: 1}, {id: 'a2', name: 'Dad', is_resident: 0}];
   if (url.endsWith('/rooms') || url.endsWith('/persons/alerts')) return [];
   return {};
@@ -166,4 +166,39 @@ it('keeps the "Who is this?" sheet open and says so when a name could not be sav
   expect(text(tree.toJSON())).not.toContain('New person detected');
   await act(async () => { tree.unmount(); });
   spy.mockRestore();
+});
+
+it('says when this phone last tested its alerts, and when it is time again', () => {
+  const now = Date.UTC(2026, 11, 22), d = 864e5;
+  expect(A.testAge(null, now)).toMatchObject({due: true});
+  expect(A.testAge(now - 3 * d, now)).toEqual({due: false, text: 'Last tested 3 days ago. Test once a month.'});
+  expect(A.testAge(now, now).text).toContain('today');
+  expect(A.testAge(now - 30 * d, now).due).toBe(true);
+  expect(A.testAge(now + 400 * d, now).due).toBe(true);      // a phone clock that was wrong
+});
+
+it('offers a call button with the number from Settings when the person has no contact of their own', async () => {
+  let tree: any;
+  mockNet.contact = '+1 206 555 0100';
+  await act(async () => { tree = renderer.create(<App />); });
+  await run(12000);
+  expect(text(tree.toJSON())).toContain('Call emergency contact');
+  await act(async () => { tree.unmount(); });
+  mockNet.contact = '';      // another home, no number: the one remembered on the phone must not be offered
+  store['@vigil_profile_v1'] = store.vigil_profile = JSON.stringify({residentName: 'Shivani', emergencyPhone: '+1 206 555 0100', residentHeight: '165'});
+  await act(async () => { tree = renderer.create(<App />); });
+  await run(12000);
+  expect(text(tree.toJSON())).not.toContain('Call emergency contact');
+  await act(async () => { tree.unmount(); });
+});
+
+it('promises no text messages anywhere', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'App.tsx'), 'utf8');
+  expect(src).not.toMatch(/receives? an? (SMS|text)|Reply STOP|Message and data rates/i);
+});
+
+it('never carries a phone number or name from one home to another', async () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'App.tsx'), 'utf8');
+  const reset = src.slice(src.indexOf('const resetSiteData='), src.indexOf('const enterCloud='));
+  for (const f of ['setEmergencyPhone', 'setEmergencyEmail', 'setResidentName']) expect(reset).toContain(f + "('')");
 });

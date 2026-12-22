@@ -615,9 +615,10 @@ def config_get(): return jsonify(get_config())
 def config_set():
     data = request.get_json() or {}
     conn = get_db()
-    conn.execute("UPDATE config SET resident_name=?,emergency_phone=?,emergency_email=?,resident_height_cm=?,updated_at=datetime('now') WHERE id=1", (
-        data.get("resident_name"), data.get("emergency_phone"),
-        data.get("emergency_email"), data.get("resident_height_cm", 170)))
+    for _k in ("resident_name", "emergency_phone", "emergency_email", "resident_height_cm"):   # CONFIG_KEEP_V1: only what was sent
+        if _k in data:
+            conn.execute("UPDATE config SET %s=? WHERE id=1" % _k, (data[_k],))
+    conn.execute("UPDATE config SET resident_height_cm=COALESCE(resident_height_cm,170),updated_at=datetime('now') WHERE id=1")
     for _k, _col in (("resident_weight_kg", "resident_weight_kg"), ("resident_age", "resident_age"),
                      ("units", "units"), ("has_apple_watch", "has_apple_watch")):     # PROFILE_V2
         if _k in data:
@@ -1870,18 +1871,17 @@ INSIGHT_MIN_SAMPLES = 20
 
 INSIGHT_META = {
     "avg_speed": ("Walking Speed", "m/s", False,
-                  "Walking speed is a widely used functional measure in older "
-                  "adults. A sustained decline relative to a person's own norm "
-                  "is associated with increased fall risk."),
+                  "How fast they walk, compared with their own usual. A change "   # WELLNESS_WORDS_V1
+                  "that lasts several days is worth asking them about."),
     "avg_cadence": ("Cadence", "steps/min", False,
-                    "Cadence below a person's own norm can accompany fatigue, "
-                    "pain, or reduced walking confidence."),
+                    "Fewer steps a minute than usual can come with tiredness "
+                    "or pain."),
     "avg_posture": ("Posture Score", "/100", False,
-                    "Lower scores reflect greater trunk lean or shoulder "
-                    "asymmetry, which are associated with balance difficulty."),
+                    "A lower score means more leaning or uneven shoulders "
+                    "while standing and walking."),
     "avg_asymmetry": ("Gait Asymmetry", "%", True,
-                      "Greater left-right asymmetry is associated with "
-                      "musculoskeletal pain or one-sided weakness."),
+                      "How differently the left and right steps move. Higher "
+                      "means more uneven walking."),
 }
 
 
@@ -1986,11 +1986,11 @@ def insights_latest():
                     "watch": sum(1 for i in items if i["severity"] == "watch"),
                     "summary": (
                         "Multiple signals have moved away from this person's "
-                        "normal at the same time. Convergence across several "
-                        "measures is more meaningful than any one reading."
+                        "normal at the same time. That means more than any one "
+                        "reading on its own."
                         if sum(1 for i in items if i["adverse"]
                                and i["severity"] != "normal") >= 2
-                        else "No convergent change across measures."),
+                        else "Nothing has changed in several measures at once."),
                 },
             })
 
@@ -2205,12 +2205,11 @@ def signals_latest():
 
         if not signals:
             summary = ("Not enough history yet. Signals need about %d days of "
-                       "daily summaries before a norm can be established."
+                       "measurements before VIGIL knows what is usual."
                        % SIGNAL_MIN_BASELINE)
         elif len(flagged) >= 2:
             summary = ("%d signals have moved away from normal at the same time. "
-                       "Convergence across several measures is more meaningful "
-                       "than any single reading." % len(flagged))
+                       "That means more than any one reading on its own." % len(flagged))
         elif len(flagged) == 1:
             summary = ("One signal is outside its usual range. A single measure "
                        "on its own is weak evidence; watch whether others follow.")

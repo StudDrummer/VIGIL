@@ -9,10 +9,10 @@ night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
 ## State (2026-12-22)
 - `stable` = 449181a (HOMES_V1 + HOME_SYNC_V2). `main` is ahead, waiting for "ship it": SETTINGS_FREE_V1 backend
-  (63ec46e) and everything under "Morning of 2026-12-22". App build 23 is on main; build 22 was compiled by the owner.
+  (63ec46e) and everything under "Morning of 2026-12-22". App build 24 is on main.
 - What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).
 
-### Morning of 2026-12-22 (main, app build 23, not shipped)
+### Morning of 2026-12-22 (app build 24)
 App:
 - ALERT_WHO_V1: a fall alert put the resident's name on it even when VIGIL did not know who fell, and whole-room
   numbers showed one person's photo. Now a name only when the alert says who or only one person lives there.
@@ -28,8 +28,15 @@ App:
 - LOCAL_DAY_V1: "last 7 days" used UTC days on a person's page (one day short every evening in Seattle).
 - Plain words on Settings, Trends and Insights; unused code removed; tests/Alerts, WalkTrend, and the template
   App test, which had never been able to run. CI runs all of ios-app/__tests__.
-- TEXT_TRUTH_V1: Settings promised a text message on a fall; no cloud camera has Twilio set up. The note now says so.
-  Still to decide by the owner: the older setup wizard, privacy page and terms make the same promise.
+- NO_TEXTS_V1: no cloud camera ever sent a text message, so the promise is gone from Settings, the older setup
+  wizard, the privacy page and the terms (owner's decision, 2026-12-22). send_sms stays in Server.py and does
+  nothing without Twilio settings; bring the wording back before turning it on.
+- NEARBY_CALL_V1: the number in Settings is now a Call button on a fall when the person has no contact of their own.
+  Numbers and names are cleared when the home changes, so one home's neighbour is never offered for another.
+- CONFIG_ALWAYS_V1: a home's details loaded only once Apple Health had started. CONFIG_KEEP_V1 (Server.py): saving
+  one setting erased the others (choosing a watch erased the emergency number). tests/test_config_keep.py.
+- TEST_REMINDER_V1: Settings says when this phone last sent itself a test alert. WELLNESS_WORDS_V1: Insights
+  describes changes in plain words and names no medical risk.
 - Seen in a browser preview at iPhone SE size (react-native-web, outside the repo), not yet on an iPhone.
 - tools/mac_app.sh (MAC_APP_V1): one line on the Mac puts main's App.tsx in place and keeps the Mac's own two lines.
 Cloud:
@@ -96,7 +103,7 @@ Cloud:
   fixes); 449181a 2026-12-21 (HOME_SYNC_V2). The home Jetson runs `main`, last updated to 63ec46e.
 
 ## Next steps
-1. Owner: "ship it" for main, then build 23 on the Mac and TestFlight.
+1. Owner: "ship it" for main, then build 24 on the Mac and TestFlight.
 2. Labs today; send the tarballs and tables (docs/LABS.md).
 3. Owner decisions, each explained in the product research file: talk through the camera, Apple Critical Alerts
    request, "privacy time" the person being watched controls, nightly backups and how long to keep them.

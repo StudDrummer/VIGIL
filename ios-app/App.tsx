@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (23)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (24)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -523,6 +523,13 @@ export const plainError=(e:any):string=>{
   if(st)return'VIGIL is restarting or busy. Wait a minute and try again.';
   if(/timeout/i.test(m)||e?.code==='ECONNABORTED')return'VIGIL took too long to answer. Check the internet and try again.';
   return'Cannot reach VIGIL. Check the internet connection on this phone and try again.';
+};
+// TEST_REMINDER_V1: an alert that never arrives is only found out by testing, so say when this phone last did.
+export const testAge=(at:number|null,now=Date.now()):{due:boolean;text:string}=>{
+  if(!at||at>now+864e5)return{due:true,text:'Not tested from this phone yet. Everyone who gets alerts should test once a month.'};
+  const d=Math.max(0,Math.floor((now-at)/864e5)), when=d===0?'today':d===1?'yesterday':`${d} days ago`;
+  return d>=30?{due:true,text:`Last tested ${when}. Time to test again, to be sure alerts still reach this phone.`}
+    :{due:false,text:`Last tested ${when}. Test once a month.`};
 };
 // TAP_AREA_V1: small text buttons still get a finger-sized target (44 pt) without moving the layout.
 const SLOP={top:12,bottom:12,left:6,right:6};
@@ -2320,20 +2327,12 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
         <View style={{flex:1}}>
           <Text style={{color:C.text,fontSize:22,fontWeight:'700',marginBottom:6}}>Emergency Contact</Text>
           <Text style={{color:C.sub,fontSize:14,marginBottom:28,lineHeight:20}}>
-            This person receives an SMS immediately when a fall or extended period of inactivity is detected.
+            Someone who can get there quickly, such as a neighbour. If someone may have fallen, the app shows a button to call them.
           </Text>
-          <View style={{backgroundColor:C.card,borderRadius:12,borderWidth:1,borderColor:C.border,padding:14,marginBottom:24}}>
-            <Text style={{color:C.text,fontSize:13,fontWeight:'600',marginBottom:4}}>Text message alerts</Text>
-            <Text style={{color:C.sub,fontSize:12,lineHeight:18}}>
-              Enter the mobile number that should receive fall and inactivity alerts for this resident. Message and data rates may apply. Reply STOP at any time to stop receiving messages, or HELP for help. This number is never shared for marketing.
-            </Text>
-            <View style={{flexDirection:'row',gap:16,marginTop:10}}>
-              <Text style={{color:C.blue,fontSize:12,fontWeight:'600'}}
-                onPress={()=>Linking.openURL('https://vigilhealth.me/privacy.html')}>Privacy Policy</Text>
-              <Text style={{color:C.blue,fontSize:12,fontWeight:'600'}}
-                onPress={()=>Linking.openURL('https://vigilhealth.me/terms.html')}>Terms</Text>
-            </View>
-          </View>
+          <Text style={{color:C.sub,fontSize:13,lineHeight:19,marginBottom:20}}>
+            VIGIL does not call or text this person by itself. The number is never shared or used for marketing.{' '}
+            <Text style={{color:C.blue,fontWeight:'600'}} onPress={()=>Linking.openURL('https://vigilhealth.me/privacy.html')}>Privacy Policy</Text>
+          </Text>
           <OBField label="Phone Number" value={emergencyPhone} onChange={setEP} placeholder="+1 (206) 555-0000" keyboard="phone-pad"
             note="Must include country code. e.g. +12065550000"/>
           <OBField label="Email (optional)" value={emergencyEmail} onChange={setEE} placeholder="family@example.com" keyboard="email-address"/>
@@ -4265,36 +4264,30 @@ const DEMO_INSIGHTS = {
         baseline_mean:1.131, baseline_std:0.06, baseline_days:14,
         delta_pct:-10.7, z_score:-2.02, direction:'down', adverse:true,
         severity:'attention',
-        note:"Walking speed is a widely used functional measure in older adults. "+
-             "A sustained decline relative to a person's own norm is associated "+
-             "with increased fall risk." },
+        note:"Slower than usual for them over several days. Worth asking how they feel." },
       { metric:'avg_cadence', label:'Cadence', unit:'steps/min', current:90.2,
         baseline_mean:95.66, baseline_std:3.37, baseline_days:14,
         delta_pct:-5.7, z_score:-1.62, direction:'down', adverse:true,
         severity:'watch',
-        note:"Cadence below a person's own norm can accompany fatigue, pain, "+
-             "or reduced walking confidence." },
+        note:"Fewer steps a minute than usual can come with tiredness or pain." },
       { metric:'avg_posture', label:'Posture Score', unit:'/100', current:41.8,
         baseline_mean:43.68, baseline_std:13.45, baseline_days:14,
         delta_pct:-4.3, z_score:-0.14, direction:'down', adverse:true,
         severity:'normal',
-        note:"Lower scores reflect greater trunk lean or shoulder asymmetry." },
+        note:"A lower score means more leaning or uneven shoulders." },
     ],
     convergence:{ adverse_count:3, total_metrics:3, attention:1, watch:1,
       summary:"Multiple signals have moved away from this person's normal at "+
-              "the same time. Convergence across several measures is more "+
-              "meaningful than any one reading." },
+              "the same time. That means more than any one reading on its own." },
   }],
-  disclaimer:"VIGIL reports measured changes against each resident's own "+
-             "baseline. It does not diagnose conditions and is not a medical device.",
+  disclaimer:"VIGIL compares each person with their own usual. It does not diagnose conditions and is not a medical device.",
 };
 
 const DEMO_SIGNALS = {
   status:'ready', generated_at:new Date().toISOString(),
   baseline_days:21, recent_days:3, flagged_count:2,
   summary:'2 signals have moved away from normal at the same time. '+
-          'Convergence across several measures is more meaningful than any '+
-          'single reading.',
+          'That means more than any one reading on its own.',
   signals:[
     { metric:'resting_hr', label:'Resting Heart Rate', unit:'bpm', current:74.0,
       baseline_mean:68.2, baseline_std:2.1, baseline_days:18, baseline_cv:0.03,
@@ -4798,6 +4791,8 @@ export default function App() {
   };
   const switchUnits=(u:'us'|'metric')=>{if(u===pUnits)return;const cm=editorCm(),kg=editorKg();setPUnits(u);fillEditors(cm,kg,u);};
   const [emergencyPhone,setEmergencyPhone]= useState('');
+  const [lastTest,setLastTest]=useState<number|null>(null);   // TEST_REMINDER_V1
+  useEffect(()=>{AsyncStorage.getItem('vigil_last_test_alert').then(v=>{if(v&&isFinite(Number(v)))setLastTest(Number(v));}).catch(()=>{});},[]);
   const [responderName,setResponderName]  = useState('');
   const [trendView,setTrendView]          = useState<'week'|'baseline'>('week');
   const [trendPid,setTrendPid]            = useState<string|null>(null);   // TRENDS_INLINE_V1
@@ -5163,11 +5158,13 @@ export default function App() {
 
   const loadConfig=useCallback(async()=>{
     try{
-      const r=await AX.get(`${url()}/config`);
+      const from=url(), r=await AX.get(`${from}/config`);
+      if(from!==url())return;                      // the camera was switched while this was on its way
       if(r.data){
-        if(r.data.resident_name)setResidentName(r.data.resident_name);
-        if(r.data.emergency_phone)setEmergencyPhone(r.data.emergency_phone);
-        if(r.data.emergency_email)setEmergencyEmail(r.data.emergency_email);
+        const own=!!homeCfgRef.current;            // signed in: this camera's answer is the truth, even when it is empty
+        if(own||r.data.resident_name)setResidentName(r.data.resident_name||'');
+        if(own||r.data.emergency_phone)setEmergencyPhone(r.data.emergency_phone||'');
+        if(own||r.data.emergency_email)setEmergencyEmail(r.data.emergency_email||'');
         if(r.data.resident_height_cm)setResidentHeight(String(r.data.resident_height_cm));
         const u=(r.data.units==='metric'?'metric':(r.data.units==='us'?'us':null)) as 'us'|'metric'|null;
         if(u)setPUnits(u);
@@ -5223,8 +5220,11 @@ export default function App() {
   useEffect(()=>{if(booting||showOnboarding||demoMode)return;const id=setInterval(()=>{if(!kbOpenRef.current)pingJetson();},20000);return()=>clearInterval(id);},[booting,showOnboarding,demoMode,pingJetson]);   // STEADY_ONLINE_V1
 
   useEffect(()=>{
-    if(!initialized||jetsonOk!==true||demoMode)return;
+    if(jetsonOk!==true||demoMode)return;   // CONFIG_ALWAYS_V1: a home's details never wait for Apple Health
     fetchDashboard();fetchAlerts();loadConfig();fetchRooms();
+  },[jetsonOk]); // eslint-disable-line
+  useEffect(()=>{
+    if(!initialized||jetsonOk!==true||demoMode)return;
     autoTimer.current=setInterval(()=>{if(!kbOpenRef.current)performSync(true);},AUTO_SYNC_SEC*1000);
     performSync(true);
     return()=>{if(autoTimer.current)clearInterval(autoTimer.current);};
@@ -5319,7 +5319,7 @@ export default function App() {
   // sheet — for a live demo this needs to feel near-instant when a second person walks in.
   useEffect(()=>{if(!jetsonOk||demoMode||showPersonModal)return;fetchPersonAlerts();const id=setInterval(()=>{if(!kbOpenRef.current)fetchPersonAlerts();},6000);return()=>clearInterval(id);},[jetsonOk,showPersonModal,fetchPersonAlerts]);
   // Tightened from 15s -> 5s: fall/stillness alerts should reach the UI almost as fast
-  // as the SMS itself arrives, not lag up to 15s behind it.
+  // as the notification itself, not lag up to 15s behind it.
   useEffect(()=>{if(!jetsonOk||demoMode||showPersonModal)return;const id=setInterval(()=>{if(!kbOpenRef.current)fetchAlerts();},5000);return()=>clearInterval(id);},[jetsonOk,showPersonModal,fetchAlerts]);
 
   // ─────────────────────────────────────────────
@@ -5411,6 +5411,7 @@ export default function App() {
     prevFrame.current=cached;if(cached)livePush(cached);setCameraFrame(cached);
     const c=nextSite?SITE_CACHE[nextSite]:undefined;     // SWITCH_FAST_V1
     setPersons(c?.persons||[]);setAlerts(c?.alerts||[]);setPersonToday(c?.personToday||null);setRooms([]);
+    setEmergencyPhone('');setEmergencyEmail('');setResidentName('');   // NEARBY_CALL_V1: these belong to one home; never call the other home's neighbour
     setJetsonOk(null);
   };
   const enterCloud=async(cfg:CloudCfg|null)=>{
@@ -5762,7 +5763,8 @@ export default function App() {
             {(()=>{   // PERSON_DETAILS_V1: one tap to the emergency contact
               const pid=(a as any).person_id||(a as any).payload?.person_id;
               const res=(persons as any[]).filter(x=>x.is_resident&&x.emergency_phone);
-              const who=res.find(x=>x.id===pid)||res[0];
+              const own=(emergencyPhone||'').replace(/[^0-9+]/g,'').length>=7;   // NEARBY_CALL_V1: else the number in Settings
+              const who=res.find(x=>x.id===pid)||res[0]||(own?{emergency_phone:emergencyPhone,emergency_name:null}:null);
               if(!who)return null;
               return(<TouchableOpacity onPress={()=>Linking.openURL(`tel:${String(who.emergency_phone).replace(/[^0-9+]/g,'')}`)}
                 style={{borderRadius:100,paddingVertical:13,alignItems:'center',marginTop:8,borderWidth:1.5,borderColor:C.red}}>
@@ -6334,7 +6336,7 @@ export default function App() {
 
       <Text style={s.secHeader}>Alerts</Text>
       <View style={s.settGrp}>
-        <OField label="Emergency Phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Do not rely on a text: most cameras cannot send one yet. A fall sends a notification and an email to everyone signed in. For a Call button on a fall, add a contact to the person in Camera, People."/>
+        <OField label="Emergency Phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Someone who can get there quickly. A Call button for them shows when someone may have fallen. VIGIL does not call or text them by itself."/>
         <OField label="Emergency Email" value={emergencyEmail} onChange={setEmergencyEmail} placeholder="Optional" keyboard="email-address" note="Kept for your records. To send someone fall emails, share the camera with them in Account."/>
         <OField label="Your Name" value={responderName}
           onChange={(v:string)=>{setResponderName(v);AsyncStorage.setItem('vigil_caregiver_name',v.trim()).catch(()=>{});}}
@@ -6572,13 +6574,14 @@ export default function App() {
           try{
             const r=await AX.post(`${url()}/alert/test`,{},{timeout:10000});
             const n=r.data?.phones;
+            if(r.data?.status==='ok'){const t=String(Date.now());AsyncStorage.setItem('vigil_last_test_alert',t).catch(()=>{});setLastTest(Number(t));}   // TEST_REMINDER_V1
             if(r.data?.status==='ok')Alert.alert('Test alert sent',n?`Sent to ${n} phone${n===1?'':'s'}. It should arrive within a few seconds.`:'It should arrive within a few seconds.');
             else Alert.alert('No phone has alerts on yet','Turn them on in Settings, Account: "Get alerts on this phone". Everyone on this camera also gets alerts by email.');
           }catch(e:any){Alert.alert('Could not send',plainError(e));}
         }}>
         <Text style={[s.btnPrimaryTxt,{color:C.text}]}>Send a test alert</Text>
       </TouchableOpacity>
-      <Text style={{color:C.muted,fontSize:12,marginHorizontal:16,marginTop:8,lineHeight:18}}>Every caregiver should do this once, to make sure alerts reach their phone.</Text>
+      <Text style={{color:C.muted,fontSize:12,marginHorizontal:16,marginTop:8,lineHeight:18}}>{testAge(lastTest).text}</Text>
       <Text style={s.secHeader} onLayout={()=>{if(idMode===null&&!demoMode)loadIdMode();}}>Who VIGIL recognises</Text>
       <View style={{flexDirection:'row',marginHorizontal:16,backgroundColor:C.card,borderRadius:14,padding:4,borderWidth:1,borderColor:C.border}}>
         {([['resident','One resident'],['family','Everyone']] as const).map(([k,lbl])=>(
