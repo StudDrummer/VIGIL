@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (24)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (25)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -100,6 +100,7 @@ const AX = axios.create({
 const SK_CLOUD      = '@vigil_cloud_v1';
 const DEFAULT_CLOUD = 'https://api.vigilhealth.me';
 type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolean|null;ntfy_topic?:string;last_seen?:number|null;
+  no_box?:boolean;   // SETUP_NOBOX_V1: runs on its own computer
   video_locked?:boolean;plan?:string;plan_until?:string|null;   // PRIVACY_LOCK_V1, PLAN_V1
   consent_at?:string|null;consent_who?:string;consent_notice?:boolean};   // CONSENT_V1
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
@@ -1266,7 +1267,7 @@ const HOTSPOT_ERR:{[k:string]:string}={
   '14':"Keep VIGIL open on screen while it joins the box.",
   '16':"This iPhone is not allowed to join Wi-Fi from apps (Screen Time or a work profile). Use Settings, as below.",
   '17':"This iPhone is not allowed to join Wi-Fi from apps. Use Settings, as below."};
-function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>void;onSwitch?:(id:string)=>void}){
+export function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onSkip:()=>void;onSwitch?:(id:string)=>void}){
   const [hist,setHist]=useState<BoxStep[]>(['start']);
   const cur=hist[hist.length-1];
   const [path,setPath]=useState<'new'|'existing'|null>(null);     // is the camera new, or already working in Tapo?
@@ -1309,18 +1310,39 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
   const KEY='vigil_box_setup_'+cfg.siteId;
   const site=cfg.sites.find(x=>x.id===cfg.siteId);
   const siteName=site?.name||cfg.siteId;
-  const boxSsid=`VIGIL-${cfg.siteId}`;
+  const boxId=relay?.box||cfg.siteId;            // MULTI_CAM_V1: the box that carries this camera
+  const boxSsid=`VIGIL-${boxId}`;
+  const shared=boxId!==cfg.siteId;
+  const noBox=!!relay?.no_box||!!site?.no_box;   // SETUP_NOBOX_V1
   const boxPw=(code||codeTyped).replace(/[^A-Za-z0-9]/g,'').toUpperCase();
   const gh={timeout:8000,headers:{'X-VIGIL-Key':cfg.token}};
   useEffect(()=>{
     applyCloudHeaders(cfg);
     AsyncStorage.getItem(KEY).then(v=>{const d=v?JSON.parse(v):{};setCamPass(d.camPass||genCamPass());
       if(d.path)setPath(d.path);if(d.tapoDone)setTapoDone(true);}).catch(()=>setCamPass(genCamPass()));
-    // never leave the phone stuck on the box's Wi-Fi (it has no internet) if setup is closed half-way
-    return()=>{try{Hotspot?.leave?.(`VIGIL-${cfg.siteId}`);}catch(_e){}};
+    // SETUP_CODE_V1: this sat after the return below, so it never ran and people had to type the code
     axios.get(`${cfg.gateway}/auth/site/${cfg.siteId}/members`,gh).then(r=>setCode(r.data?.setup_code||'')).catch(()=>{});
     axios.get(`${cfg.gateway}/auth/site/${cfg.siteId}/relay`,gh).then(r=>setRelay(r.data)).catch(()=>{});
+    // never leave the phone stuck on the box's Wi-Fi (it has no internet) if setup is closed half-way
+    return()=>{try{Hotspot?.leave?.(ssidRef.current);}catch(_e){}};
   },[]);
+  const ssidRef=useRef(boxSsid);ssidRef.current=boxSsid;
+  // MULTI_CAM_V1: the box's Wi-Fi password is the code of the camera on its card, not this camera's
+  const [boxCode,setBoxCode]=useState('');
+  useEffect(()=>{
+    if(!shared)return;
+    axios.get(`${cfg.gateway}/auth/site/${boxId}/members`,gh).then(r=>setBoxCode(r.data?.setup_code||'')).catch(()=>{});
+  },[boxId]);
+  const wifiPw=shared?(boxCode||codeTyped).replace(/[^A-Za-z0-9]/g,'').toUpperCase():boxPw;
+  const chooseBox=async(id:string)=>{
+    setBusy(true);setErr(null);
+    try{await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/box`,{box:id},gh);
+      const r=await axios.get(`${cfg.gateway}/auth/site/${cfg.siteId}/relay`,gh);setRelay(r.data);
+      haptic('success');toast(id?`Now using VIGIL-${id}`:'Now using its own box');
+      if(id)go('camera');
+    }catch(e:any){setErr(e?.response?.data?.reason||'Could not reach VIGIL. Check the internet on this phone.');}
+    finally{setBusy(false);}
+  };
   const save=(patch:any)=>AsyncStorage.getItem(KEY).then(v=>AsyncStorage.setItem(KEY,JSON.stringify({...(v?JSON.parse(v):{}),camPass,...patch}))).catch(()=>{});
   const go=(n:BoxStep)=>{setErr(null);setLightTip(null);setHist(h=>[...h,n]);};
   const back=()=>{setErr(null);setLightTip(null);if(hist.length>1)setHist(h=>h.slice(0,-1));else onSkip();};
@@ -1347,8 +1369,8 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
     (async()=>{while(alive){
       try{const r=await axios.get(`${BOX_URL}/api/info`,{timeout:2500});
         if(alive&&r.data?.box==='vigil-relay'){
-          if(r.data.camera_id&&r.data.camera_id!==cfg.siteId){
-            setJoinMsg(`This phone is on the box for another camera (VIGIL-${r.data.camera_id}). Use the box labelled ${boxSsid}.`);
+          if(r.data.camera_id&&`VIGIL-${r.data.camera_id}`!==ssidRef.current){
+            setJoinMsg(`This phone is on the box for another camera (VIGIL-${r.data.camera_id}). Use the box labelled ${ssidRef.current}.`);
           }else{
             setBox(r.data);setJoinState('idle');
             try{const n=await axios.get(`${BOX_URL}/api/networks`,{timeout:4000});const l=n.data?.networks||[];if(alive){setNets(l);if(l[0])setSsid(s0=>s0||l[0].ssid);}}catch(_e){}
@@ -1372,10 +1394,10 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
   },[cur]);
   const joinBox=async()=>{
     setErr(null);setJoinMsg(null);
-    if(!boxPw||boxPw.length<8){setJoinState('failed');setJoinMsg('Type the 8-character setup code from the card first.');return;}
+    if(!wifiPw||wifiPw.length<8){setJoinState('failed');setJoinMsg('Type the 8-character setup code from the card first.');return;}
     if(!Hotspot?.join){setJoinState('failed');setJoinMsg('This version of VIGIL cannot join Wi-Fi by itself. Use Settings, as below.');return;}
     setJoinState('joining');
-    try{await Hotspot.join(boxSsid,boxPw);setJoinState('looking');
+    try{await Hotspot.join(boxSsid,wifiPw);setJoinState('looking');
       // iOS sometimes reports success without joining: if the box has not answered in 25 s, explain
       // JOIN_ONCE_V2: once iOS says joined, never ask again (that showed the Join prompt over and
       // over while already joined); keep looking for the box, and show the help after 60 s.
@@ -1385,7 +1407,7 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
       const code=String(e?.code);
       if(tries.current<6&&!foundOnce.current&&code!=='7'){   // not up yet: try again (7 = Cancel tapped)
         tries.current++;setJoinState('joining');
-        setJoinMsg(`${boxSsid} is not on yet. Trying again in 15 seconds (${tries.current} of 6).`);
+        setJoinMsg(`This phone cannot see ${boxSsid} yet. Trying again in 15 seconds (${tries.current} of 6).`);
         setTimeout(()=>joinRef.current(),15000);return;}
       setJoinState('failed');setJoinMsg(HOTSPOT_ERR[code]||null);}
   };
@@ -1413,11 +1435,11 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
   const needAccount=!!box&&otherAcct;      // only when someone says the camera has a different account
   const send=async()=>{
     setBusy(true);setErr(null);
-    const body:any={code:boxPw,ssid:ssid.trim(),wifi_password:wpw};
+    const body:any={code:wifiPw,ssid:ssid.trim(),wifi_password:wpw};
     if(needAccount){
       if(tUser.trim().length<1||!tPass){setBusy(false);setErr('Type the camera account from the Tapo app.');return;}
       body.tapo_user=tUser.trim();body.tapo_pass=tPass;}
-    else if(boxPw.length>=8&&(path==='new'||(box&&!box.has_camera_account))){
+    else if(!shared&&boxPw.length>=8&&(path==='new'||(box&&!box.has_camera_account))){
       body.tapo_user=CAM_USER;body.tapo_pass=boxPw;}                                // vigilcam / the card's code
     if(!body.ssid&&!(box?.known_wifi||[]).length){setBusy(false);setErr('Choose the home Wi-Fi.');return;}
     try{
@@ -1468,14 +1490,27 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
   const camState:'wait'|'work'|'ok'|'bad'=camOk?'ok':!boxOk?'wait':(relay?.state==='no_camera'&&liveS>=150)?'bad':'work';
   const cloudState:'wait'|'work'|'ok'|'bad'=done?'ok':!camOk?'wait':relay?.state==='no_internet'?'bad':'work';
 
+  // SETUP_ONLINE_V1: a box that is already online needs no Wi-Fi steps at all
+  const boxOnline=!!relay?.box_online&&relay?.state!=='wifi_setup';
+  const boxes:any[]=(relay?.boxes||[]).filter((b:any)=>!b.in_use);
+  const others=cfg.sites.filter(x=>x.id!==cfg.siteId&&!x.no_box);
   const body=()=>{switch(cur){
-    case 'start':return(<>
+    case 'start':if(noBox)return(<>
+      {/* SETUP_NOBOX_V1 */}
+      <View style={{alignItems:'center',marginTop:6,height:150,justifyContent:'center'}}><Turntable amount={12}><CamArt size={100}/></Turntable></View>
+      <Title t={`${siteName} has no box`} sub="This camera runs on its own computer at home, so there is nothing to connect here and no VIGIL Wi-Fi to look for."/>
+      {others.length>0&&<Text style={{color:C.sub,fontSize:15,marginTop:22,fontWeight:'600'}}>Setting up a different camera?</Text>}
+      {others.map(x=>onSwitch?<Choice key={x.id} title={x.name} sub={`VIGIL-${x.id}`} onPress={()=>onSwitch(x.id)}/>:null)}
+      {!onSwitch&&others.length>0&&<Text style={{color:C.sub,fontSize:15,marginTop:8,lineHeight:22}}>Close this, choose that camera at the top of Today, and start again.</Text>}
+    </>);
+    return(<>
       <View style={{flexDirection:'row',alignItems:'flex-end',justifyContent:'center',gap:18,marginTop:6,height:170}}>
         <Turntable amount={16}><BoxArt size={140} led={boxWorking?'steady':'double'}/></Turntable>
         <Turntable amount={12}><CamArt size={92}/></Turntable>
       </View>
       <Label/>
-      <Title t={`The box for ${siteName}`} sub={`Use the box whose sticker or card says ${boxSsid}. Each camera has its own box.`}/>
+      <Title t={`The box for ${siteName}`} sub={shared?`This camera uses the box whose sticker or card says ${boxSsid}, together with ${(relay?.on_box||[]).filter((x:string)=>x!==cfg.siteId).map((x:string)=>cfg.sites.find(y=>y.id===x)?.name||x).join(', ')}.`
+        :`Use the box whose sticker or card says ${boxSsid}.`}/>
       {/* LOCATE_V1 */}
       <TouchableOpacity onPress={async()=>{
           try{const r=await axios.post(`${cfg.gateway}/auth/site/${cfg.siteId}/relay/locate`,{},gh);
@@ -1486,7 +1521,18 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
         <Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Find this box</Text></TouchableOpacity>
       {!!locMsg&&<Text style={{color:C.sub,fontSize:14,textAlign:'center',lineHeight:20,marginTop:2}}>{locMsg}</Text>}
       {cfg.sites.length>1&&<Text style={{color:C.muted,fontSize:13,marginTop:10,textAlign:'center',lineHeight:19}}>
-        Setting up a different camera? Close this, switch cameras at the top of Today, and start again.</Text>}
+        {onSwitch?`Setting up a different camera? Tap ${boxSsid} at the top.`:'Setting up a different camera? Close this, switch cameras at the top of Today, and start again.'}</Text>}
+      {/* MULTI_CAM_V1 */}
+      {!shared&&relay?.state!=='sending'&&boxes.length>0&&<>
+        <Text style={{color:C.sub,fontSize:15,marginTop:18,fontWeight:'600'}}>Use a box you already have</Text>
+        <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>One box can carry several cameras in the same home. No new box, and no Wi-Fi steps.</Text>
+        {boxes.map(b=>b.ok?<Choice key={b.box} title={`VIGIL-${b.box}`} sub={`${b.name}. ${b.cameras===1?'1 camera':`${b.cameras} cameras`}${b.wifi?`, on ${b.wifi}`:''}`} onPress={()=>{if(!busy)chooseBox(b.box);}}/>
+          :<View key={b.box} style={[s.card,{marginTop:10,opacity:0.6}]}><Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>{`VIGIL-${b.box}`}</Text>
+            <Text style={{color:C.sub,fontSize:14,marginTop:3}}>{`${b.name}. ${b.why}`}</Text></View>)}
+      </>}
+      {!shared&&relay?.state==='sending'&&boxes.some(b=>b.ok)&&<Choice title="Move this camera to another box" sub={`${boxes.filter(b=>b.ok).map(b=>`VIGIL-${b.box}`).join(', ')}. Its own box becomes a spare.`}
+        onPress={()=>{const l=boxes.filter(b=>b.ok);ActionSheetIOS.showActionSheetWithOptions({options:[...l.map(b=>`VIGIL-${b.box} (${b.name})`),'Cancel'],cancelButtonIndex:l.length,title:'Which box?'},i=>{if(i<l.length)chooseBox(l[i].box);});}}/>}
+      {shared&&<Choice title="Use its own box instead" sub={`VIGIL-${cfg.siteId}. It must be plugged in.`} onPress={()=>{if(!busy)chooseBox('');}}/>}
       {boxWorking?(<>
         <View style={[s.card,{marginTop:18,flexDirection:'row',alignItems:'center'}]}>
           <LedDot mode="steady"/><View style={{flex:1,marginLeft:14}}>
@@ -1499,8 +1545,8 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
             ?'Weak power makes its Wi-Fi drop. Use a 5 V 2.5 A power supply (the official Raspberry Pi one) and a short, thick cable.'
             :`It is at ${relay?.temp_c} C. Move it out of any cupboard or sunlight, with space around it.`}</Text></View>}
         <Text style={{color:C.sub,fontSize:15,marginTop:18,fontWeight:'600'}}>What do you want to do?</Text>
-        <Choice title="Move it to a different Wi-Fi" sub="New router, new house, or a better network." onPress={()=>{setPath('existing');save({path:'existing'});openSetupOnBox();go('connect');}}/>
-        <Choice title="Use it with a new camera" sub="The camera was replaced, or never worked." onPress={()=>{openSetupOnBox();go('camera');}}/>
+        <Choice title={relay?.state==='no_camera'?'Connect the camera':'Use it with a new camera'} sub={relay?.state==='no_camera'?'The box is online already. Only the camera is left.':'The camera was replaced, or never worked.'} onPress={()=>go('camera')}/>
+        <Choice title="Move it to a different Wi-Fi" sub={(relay?.on_box||[]).length>1?'Every camera on this box stops until it is on the new Wi-Fi.':'New router, new house, or a better network.'} onPress={()=>{setPath('existing');save({path:'existing'});openSetupOnBox();go('connect');}}/>
         <Choice title="Save a Wi-Fi for later" sub="Where it is going next, or a new password before the old one stops. No setup Wi-Fi needed." onPress={()=>go('save')}/>
         <Choice title="Nothing, it is fine" onPress={onSkip}/>
       </>):(<>
@@ -1558,26 +1604,27 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
       <Label/>
       <Title t="Connect to the box" sub={`Your phone joins ${boxSsid} for a moment to give the box your Wi-Fi.`}/>
       {askedBox&&<View style={[s.card,{marginTop:14}]}><Text style={{color:C.text,fontSize:15,lineHeight:22}}>
-        The box is switching to setup. In under a minute its light blinks twice and {boxSsid} appears; VIGIL then joins it by itself. It stays open for 15 minutes.</Text></View>}
-      {!code&&<View style={{marginTop:16}}>
+        The box is switching to setup. In under a minute its light blinks twice and {boxSsid} appears; VIGIL then joins it by itself. It stays open for 15 minutes, and its cameras are not watching during that time.</Text></View>}
+      {!(shared?boxCode:code)&&<View style={{marginTop:16}}>
         <Text style={{color:C.sub,fontSize:14,marginBottom:6}}>Setup code from the card (it is also the box's Wi-Fi password)</Text>
         <TextInput value={codeTyped} onChangeText={t=>{const c=t.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);setCodeTyped(c.length>4?c.slice(0,4)+'-'+c.slice(4):c);}}
           placeholder="ABCD-1234" placeholderTextColor={C.muted} autoCapitalize="characters" autoCorrect={false}
           style={{color:C.text,fontSize:24,letterSpacing:3,textAlign:'center',padding:14,backgroundColor:C.bg,borderRadius:12,borderWidth:1,borderColor:C.border}}/></View>}
       {waitLeft>0&&joinState==='idle'&&<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',marginTop:20}}>
         <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10}}>Getting {boxSsid} ready: {waitLeft} s</Text></View>}
-      {!(waitLeft>0&&joinState==='idle')&&joinState!=='looking'&&joinState!=='joining'&&<TouchableOpacity onPress={()=>{tries.current=0;joinBox();}} style={[s.btnPrimary,{marginTop:20,paddingVertical:18}]}>
+      {!(waitLeft>0&&joinState==='idle')&&joinState!=='looking'&&joinState!=='joining'&&<TouchableOpacity onPress={()=>{tries.current=0;if(joinState==='failed'&&relay?.box_online){setJoinState('idle');setJoinMsg(null);openSetupOnBox();}else joinBox();}} style={[s.btnPrimary,{marginTop:20,paddingVertical:18}]}>
         <Text style={[s.btnPrimaryTxt,{fontSize:18}]}>{joinState==='failed'?'Try again':'Connect'}</Text></TouchableOpacity>}
       {(joinState==='joining'||joinState==='looking')&&<View style={{flexDirection:'row',alignItems:'center',justifyContent:'center',marginTop:20}}>
-        <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10,flex:1}}>{joinState==='joining'?'Tap Join when your iPhone asks.':'Joined. Looking for the box... If your iPhone asks to find devices on your local network, tap Allow.'}</Text></View>}
+        <ActivityIndicator color={C.green}/><Text style={{color:C.sub,fontSize:15,marginLeft:10,flex:1}}>{joinState==='joining'?'Tap Join when your iPhone asks.':`Looking for ${boxSsid}... If your iPhone asks to find devices on your local network, tap Allow.`}</Text></View>}
       {!!joinMsg&&<Text style={{color:C.orange,fontSize:15,marginTop:14,lineHeight:21,textAlign:'center'}}>{joinMsg}</Text>}
+      {others.length>0&&<Text style={{color:C.muted,fontSize:13,marginTop:14,lineHeight:19,textAlign:'center'}}>Only {boxSsid} is right here. A VIGIL Wi-Fi with another number belongs to another camera's box.</Text>}
       {joinState==='failed'&&(<View style={[s.card,{marginTop:18}]}>
         <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>If it does not connect</Text>
         <TouchableOpacity hitSlop={SLOP} onPress={()=>go('light')} style={{marginTop:8}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>What is the box's light doing?</Text></TouchableOpacity>
-        <Step n={1}><P>Is the box's light blinking <B>twice, then a pause</B>? If not, its setup Wi-Fi is not open yet: wait 2 minutes after plugging it in{boxWorking?', or go Back and choose "Move it to a different Wi-Fi"':''}.</P></Step>
+        <Step n={1}><P>Is the box plugged in, close to you, and its light blinking <B>twice, then a pause</B>? If not, its setup Wi-Fi is not open yet: wait 2 minutes after plugging it in{boxWorking?', or go Back and choose "Move it to a different Wi-Fi"':''}.</P></Step>
         <Step n={2}><P>Join it yourself: <B>Settings, Wi-Fi</B>, choose this network, type the password, then come back to VIGIL.</P>
           <Field label="Wi-Fi" value={boxSsid}/>
-          <Field label="Password" value={boxPw||'(the setup code on the card)'}/></Step>
+          <Field label="Password" value={wifiPw||'(the setup code on the card)'}/></Step>
         <Step n={3}><P>Still not found after joining? <B>Settings, VIGIL, Local Network</B> must be on.</P></Step>
         <Step n={4}><P>Or set only the Wi-Fi from a web page, while joined to {boxSsid}:</P>
           <TouchableOpacity hitSlop={SLOP} onPress={()=>Linking.openURL(BOX_URL)} style={{marginTop:6}}><Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Open the box's setup page</Text></TouchableOpacity></Step>
@@ -1677,14 +1724,17 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
         {wifiState==='bad'&&<TouchableOpacity onPress={()=>{setBox(null);setNets([]);setJoinState('idle');sheet.setValue(0);setHist(h=>[...h.filter(x=>x!=='connect'&&x!=='wifi'&&x!=='live'),'connect']);}} style={[s.btnPrimary,{marginTop:14}]}>
           <Text style={s.btnPrimaryTxt}>Choose the Wi-Fi again</Text></TouchableOpacity>}
         {camState==='bad'&&<TouchableOpacity onPress={()=>{setPath('new');go('tapo');}} style={[s.btnPrimary,{marginTop:14}]}><Text style={s.btnPrimaryTxt}>Set up the camera in Tapo</Text></TouchableOpacity>}
+        {camState==='bad'&&!shared&&<TouchableOpacity onPress={()=>{setOtherAcct(true);setPath('existing');go('connect');}} style={{paddingTop:14,alignSelf:'center'}} accessibilityRole="button">
+          <Text style={{color:C.blue,fontSize:15}}>This camera has a different camera account</Text></TouchableOpacity>}
       </>)}
     </>);
   }};
   const ORDER:BoxStep[]=['start','light','camera','tapo','connect','wifi','live'];
   const pos=Math.max(0,ORDER.indexOf(cur));
   const primary=():{label:string;on:()=>void;ok:boolean}|null=>{
+    if(cur==='start'&&noBox)return {label:'Close',on:onSkip,ok:true};
     if(cur==='start')return boxWorking?null:{label:'Set up the box and camera',on:()=>go('camera'),ok:true};
-    if(cur==='tapo')return {label:'Continue',on:()=>go('connect'),ok:tapoDone};
+    if(cur==='tapo')return {label:'Continue',on:()=>{if(boxOnline&&!otherAcct){setLiveS(0);setDone(false);go('live');}else go('connect');},ok:tapoDone};
     if(cur==='connect'&&box)return {label:'Continue',on:()=>go('wifi'),ok:true};
     if(cur==='live')return {label:done?'Continue':'Connecting...',on:onDone,ok:done};
     return null;
@@ -1699,8 +1749,8 @@ function BoxSetup({cfg,onDone,onSkip,onSwitch}:{cfg:CloudCfg;onDone:()=>void;onS
         {onSwitch&&cfg.sites.length>1&&cur==='start'
           ?<TouchableOpacity hitSlop={SLOP} onPress={()=>pickCamera(cfg,onSwitch)} accessibilityRole="button" accessibilityLabel="Choose another box"
               style={{flexDirection:'row',alignItems:'center',paddingHorizontal:10,paddingVertical:5,borderRadius:14,borderWidth:1,borderColor:C.border}}>
-              <Text style={{color:C.text,fontSize:13,fontWeight:'600'}}>{boxSsid}</Text><Text style={{color:C.muted,fontSize:11,marginLeft:5}}>{'\u25BE'}</Text></TouchableOpacity>
-          :<Text style={{color:C.sub,fontSize:13}}>{boxSsid}</Text>}
+              <Text style={{color:C.text,fontSize:13,fontWeight:'600'}}>{noBox?siteName:boxSsid}</Text><Text style={{color:C.muted,fontSize:11,marginLeft:5}}>{'\u25BE'}</Text></TouchableOpacity>
+          :<Text style={{color:C.sub,fontSize:13}}>{noBox?siteName:boxSsid}</Text>}
         <TouchableOpacity onPress={done?onDone:onSkip} hitSlop={{top:12,bottom:12,left:12,right:12}} accessibilityRole="button" accessibilityLabel="Close setup" style={{minWidth:60,alignItems:'flex-end'}}>
           <Text style={{color:C.sub,fontSize:22,fontWeight:'300'}}>{'×'}</Text></TouchableOpacity>
       </View>
@@ -2518,7 +2568,7 @@ function OnboardingScreen({onComplete,onDemo,onCloud,pendingCode}:OBProps&{onClo
                     onAdded={(cfg,role)=>{setPendingCloud(null);
                       // HOME_SETUP_V1: the first person sets up the whole home; family who join later choose their alerts.
                       AsyncStorage.setItem('vigil_home_setup_role',JSON.stringify({siteId:cfg.siteId,role:role||'owner'})).catch(()=>{});
-                      if((role||'owner')==='owner'&&!cfg.sites.find(x=>x.id===cfg.siteId)?.online)setBoxSetup(cfg);   // camera not sending yet: set up the box
+                      const sNew=cfg.sites.find(x=>x.id===cfg.siteId);if((role||'owner')==='owner'&&!sNew?.online&&!sNew?.no_box)setBoxSetup(cfg);   // camera not sending yet: set up the box
                       setHomeSetup({cfg,role:role||'owner'});}}
                     onSkip={()=>{const c=pendingCloud;setPendingCloud(null);onCloud&&onCloud(c);}}/>
                 ):(
@@ -6398,7 +6448,7 @@ export default function App() {
                 <Text style={{color:C.blue,fontSize:15}}>Edit</Text></TouchableOpacity>
             </TouchableOpacity>
           ))}
-          {!!cloud.siteId&&<TouchableOpacity onPress={()=>setBoxAgain(true)} style={{paddingTop:12}}>
+          {!!cloud.siteId&&!cloud.sites.find(x=>x.id===cloud.siteId)?.no_box&&<TouchableOpacity onPress={()=>setBoxAgain(true)} style={{paddingTop:12}}>
             <Text style={{color:C.blue,fontSize:15}}>Set up the box for {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'this camera'} (VIGIL-{cloud.siteId})</Text>
             <Text style={{color:C.muted,fontSize:12,marginTop:2}}>New Wi-Fi, new house, or a new camera. For another camera, tap it above first.</Text></TouchableOpacity>}
           <TouchableOpacity style={[s.btnPrimary,{marginTop:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}
@@ -6445,7 +6495,8 @@ export default function App() {
           <View style={{flex:1}}>
             <Text style={{color:C.blue,fontSize:16,fontWeight:'600'}}>Set up the box</Text>
             <Text style={{color:C.muted,fontSize:12,marginTop:3,lineHeight:17}}>
-              {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'This camera'}'s box, VIGIL-{cloud.siteId}. For a new Wi-Fi, a changed Wi-Fi password, or a new camera.</Text>
+              {(x=>x?.no_box?`${x.name} runs on its own computer and has no box. Tap to set up another camera.`
+                :`${x?.name||'This camera'}: new Wi-Fi, a changed Wi-Fi password, a new camera, or sharing a box you already have.`)(cloud.sites.find(x=>x.id===cloud.siteId))}</Text>
           </View>
           <Glyph name="chevron" color={C.muted} size={14}/>
         </TouchableOpacity>

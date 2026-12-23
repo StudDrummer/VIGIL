@@ -241,6 +241,7 @@ def public_site(s, _names=None, _prefs=None):
             "ntfy_topic": s.get("ntfy_topic", ""), "online": st.get("online"),
             "last_seen": st.get("last_seen"), "url_path": "/s/%s" % s["id"],
             "video_locked": pf.get("video_locked") == "1",
+            "no_box": bool(s.get("remote") or s.get("no_box")),      # SETUP_NOBOX_V1
             "plan": pf.get("plan") if pf.get("plan") in PLANS else "pilot", "plan_until": pf.get("plan_until") or None,
             # CONSENT_V1: who agreed to this camera, and when (shown to everyone on the camera)
             "consent_at": pf.get("consent_at") or None, "consent_who": pf.get("consent_who") or "",
@@ -714,18 +715,34 @@ def relay_status_post(site_id):
     if not s_ or not want or not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), want):
         return jsonify({"status": "error"}), 403
     body = request.get_json(silent=True) or {}
-    _RELAY[site_id] = {k: body.get(k) for k in ("state", "camera", "mode", "wifi", "signal_dbm", "version", "code",
-                                                 "power_low_now", "power_low_since_boot", "temp_c")}   # HEALTH_V1
-    _RELAY[site_id]["at"] = time.time()
+    rec = {k: body.get(k) for k in ("state", "camera", "mode", "wifi", "signal_dbm", "version", "code",
+                                    "power_low_now", "power_low_since_boot", "temp_c")}   # HEALTH_V1
+    rec["at"] = time.time()
+    # MULTI_CAM_V1: an extra camera is reported by the box that carries it, with that camera's own key
+    links = _box_links(strict=True)        # None: could not be read just now, so nothing is changed
+    frm = str(body.get("box") or site_id)
+    rec["box"] = frm
+    if frm != site_id:
+        if links is None:
+            return jsonify({"status": "ok"})
+        if links.get(site_id) != frm:
+            return jsonify({"status": "ok", "stop": True})       # this camera is not on that box any more
+        spare = _RELAY_OWN.get(site_id) or {}
+        if rec["state"] != "sending" and spare.get("state") == "sending" and time.time() - spare["at"] < 45:
+            return jsonify({"status": "ok"})                     # its own box is sending: that is the true state
+        _RELAY[site_id] = rec
+        _save_relay()
+        return jsonify({"status": "ok"})
+    host = (links or {}).get(site_id)
+    now_ = _RELAY.get(site_id) or {}
+    # its own box is a spare while another box carries it: it sends only while the other one does not
+    standby = bool(host and now_.get("box") == host and now_.get("state") == "sending" and time.time() - now_.get("at", 0) < 45)
+    _RELAY_OWN[site_id] = rec
+    if not host or (not standby and (rec["state"] == "sending" or time.time() - now_.get("at", 0) >= 45)):
+        _RELAY[site_id] = rec
     ask = _RELAY_CMD.pop(site_id, None)            # OPEN_SETUP_V1: delivered once, with the box's next report
     open_setup = bool(ask and time.time() - ask < 900)
-    try:                                   # AUTOUPDATE_V1: vigilctl.py boxes reads this
-        tmp = os.path.join(DATA_DIR, ".relay_status.tmp")
-        with open(tmp, "w") as f:
-            json.dump(_RELAY, f)
-        os.replace(tmp, os.path.join(DATA_DIR, "relay_status.json"))
-    except Exception:
-        pass
+    _save_relay()
     if open_setup:
         audit("box_setup_opened", site_id=site_id)
     loc = _RELAY_LOC.pop(site_id, None)
@@ -733,8 +750,146 @@ def relay_status_post(site_id):
     add = [w for w in _RELAY_WIFI.pop(site_id, []) if time.time() - w["at"] < 3600]
     if add:
         audit("box_wifi_sent", site_id=site_id)
-    return jsonify({"status": "ok", "open_setup": open_setup, "locate": locate,
-                    "add_wifi": [{"ssid": w["ssid"], "password": w["password"]} for w in add]})
+    out = {"status": "ok", "open_setup": open_setup, "locate": locate,
+           "add_wifi": [{"ssid": w["ssid"], "password": w["password"]} for w in add]}
+    if links is not None and _ver(rec) >= MULTI_VERSION:
+        out["standby"] = standby
+        out["cameras"] = [dict(sites()[c]["stream"], id=c, setup_code=_normalise_code(sites()[c].get("setup_code")))
+                          for c in sorted(links) if links[c] == site_id][:MAX_PER_BOX - 1]
+    return jsonify(out)
+
+
+def _save_relay():
+    try:                                   # AUTOUPDATE_V1: vigilctl.py boxes reads this
+        tmp = os.path.join(DATA_DIR, ".relay_status.%d.tmp" % threading.get_ident())
+        with open(tmp, "w") as f:
+            json.dump(_RELAY, f)
+        os.replace(tmp, os.path.join(DATA_DIR, "relay_status.json"))
+    except Exception:
+        pass
+
+
+# MULTI_CAM_V1: one box can carry several cameras. site_prefs "box_of" on a camera names the box
+# (the camera id on the box's card) that carries it; nothing there means its own box.
+MAX_PER_BOX = 4            # the box's own camera and three more; a Pi 3 has one 2.4 GHz radio
+MULTI_VERSION = 3          # boxes report version 3 once they can carry more than one camera
+_RELAY_OWN = {}            # what a camera's own box says while another box carries it
+
+
+def _ver(r):
+    try:
+        return int(r.get("version") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _hk(home):
+    return " ".join((home or "").lower().split())
+
+
+def _has_box(s_):
+    return not (s_.get("remote") or s_.get("no_box"))
+
+
+def _box_links(strict=False):
+    """{camera: box} for every choice that still holds: both exist, and one person owns both.
+    strict: None when the choices could not be read, so a busy database never reads as "no cameras"."""
+    all_ = sites()
+    out = {}
+    try:
+        rows = db().execute("SELECT site_id, value FROM site_prefs WHERE key='box_of'").fetchall()
+        by_admin = {r[0] for r in db().execute("SELECT site_id FROM site_prefs WHERE key='box_admin' AND value='1'")}
+    except sqlite3.Error:
+        return None if strict else {}
+    for cam, box in rows:
+        if box and box != cam and cam in all_ and box in all_ and all_[cam].get("stream") and _has_box(all_[box]):
+            if cam in by_admin or db().execute("SELECT 1 FROM grants a JOIN grants b ON a.user_id=b.user_id WHERE a.site_id=? AND "
+                            "b.site_id=? AND a.role='owner' AND b.role='owner'", (cam, box)).fetchone():
+                out[cam] = box
+    return out
+
+
+def _box_for(site_id):
+    """The box that a camera's commands (find it, new Wi-Fi, open setup) go to."""
+    return _box_links().get(site_id, site_id)
+
+
+def _box_seen(box):
+    """The newest report from a box itself, for its own camera or for one it carries."""
+    seen = [r for r in list(_RELAY.values()) + list(_RELAY_OWN.values()) if r.get("box") == box]
+    own = _RELAY.get(box) or {}
+    if not own.get("box"):                 # saved by an older gateway
+        seen.append(own)
+    return max(seen, key=lambda r: r.get("at") or 0, default={})
+
+
+def _box_online(box):
+    r = _box_seen(box)
+    return bool(r.get("at")) and time.time() - r["at"] < 45
+
+
+def _box_choices(site_id):
+    """Boxes this camera could use: the signed-in person's own, with room for one more."""
+    links = _box_links()
+    mine = _role(site_id) == "owner"
+    if not (mine or g.is_admin):
+        return []
+    home = _hk(public_site(sites()[site_id])["home"])
+    out = []
+    for s_ in user_sites(g.user_id, g.is_admin):
+        b = s_["id"]
+        if b == site_id or not _has_box(s_) or b in links:
+            continue
+        if not (mine and _role(b) == "owner") and not (g.is_admin and home and _hk(public_site(s_)["home"]) == home):
+            continue
+        r = _box_seen(b)
+        n = 1 + sum(1 for v in links.values() if v == b)
+        ready = _ver(r) >= MULTI_VERSION
+        here = links.get(site_id) == b
+        why = "" if here else "It already has %d cameras." % n if n >= MAX_PER_BOX else \
+            "It is not online." if not _box_online(b) else \
+            "It is still updating itself. Try again in 15 minutes." if not ready else ""
+        p = public_site(s_)
+        out.append({"box": b, "name": p["name"], "home": p["home"], "cameras": n, "online": _box_online(b),
+                    "wifi": r.get("wifi"), "signal_dbm": r.get("signal_dbm"), "in_use": here, "ok": not why, "why": why})
+    return out
+
+
+@app.route("/auth/site/<site_id>/relay/box", methods=["POST"])
+@require_user
+def relay_choose_box(site_id):
+    """MULTI_CAM_V1: this camera uses a box that is already in the home ("" = its own box again)."""
+    s_ = sites().get(site_id)
+    if not s_ or not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can change the box"}), 403
+    box = str((request.get_json(silent=True) or {}).get("box") or "").strip()
+    if box == site_id:
+        box = ""
+    if box:
+        if not _has_box(s_):
+            return jsonify({"status": "error", "reason": "This camera runs on its own computer and does not use a box."}), 409
+        if not s_.get("stream"):
+            return jsonify({"status": "error", "reason": "VIGIL Cloud is still updating. Try again in a few minutes."}), 409
+        ch = next((c for c in _box_choices(site_id) if c["box"] == box), None)
+        if not ch:
+            return jsonify({"status": "error", "reason": "That box cannot be used for this camera."}), 403
+        if not ch["ok"]:
+            return jsonify({"status": "error", "reason": ch["why"]}), 409
+        if site_id in _box_links().values():
+            return jsonify({"status": "error", "reason": "This camera's own box carries other cameras. Move those first."}), 409
+        own = _RELAY_OWN.get(site_id) or _RELAY.get(site_id) or {}
+        if own.get("box", site_id) == site_id and time.time() - (own.get("at") or 0) < 45 and _ver(own) < MULTI_VERSION:
+            return jsonify({"status": "error", "reason": "This camera's own box is still updating itself. Try again in 15 minutes."}), 409
+        # a camera without a home yet joins the box's home
+        nm, hm = _site_names().get(site_id, (None, None))
+        there = public_site(sites()[box])["home"]
+        if not (hm if hm is not None else s_.get("home", "")) and there:
+            db().execute("INSERT OR REPLACE INTO site_names (site_id, name, home) VALUES (?,?,?)", (site_id, nm, there))
+            db().commit()
+    _set_pref(site_id, "box_admin", "1" if box and not (_role(site_id) == "owner" and _role(box) == "owner") else "")
+    _set_pref(site_id, "box_of", box)
+    audit("box_shared:%s" % box if box else "box_own", site_id=site_id)
+    return jsonify({"status": "ok", "box": box or site_id})
 
 
 _RELAY_CMD = {}
@@ -749,9 +904,11 @@ def relay_locate(site_id):
     so the family can tell which box belongs to which camera."""
     if not (_role(site_id) or g.is_admin):
         return jsonify({"status": "error"}), 403
-    r = _RELAY.get(site_id) or {}
-    online = bool(r.get("at")) and time.time() - r["at"] < 45
-    _RELAY_LOC[site_id] = time.time()
+    if not _has_box(sites().get(site_id) or {}):          # SETUP_NOBOX_V1
+        return jsonify({"status": "error", "reason": "This camera runs on its own computer and has no VIGIL box."}), 409
+    box = _box_for(site_id)
+    online = _box_online(box)
+    _RELAY_LOC[box] = time.time()
     return jsonify({"status": "ok", "box_online": online})
 
 
@@ -763,17 +920,19 @@ def relay_add_wifi(site_id):
     one stops working. Delivered with the box's next report (within about 10 s); never stored on disk."""
     if not (_role(site_id) == "owner" or g.is_admin):
         return jsonify({"status": "error", "reason": "only the owner can change the box"}), 403
+    if not _has_box(sites().get(site_id) or {}):          # SETUP_NOBOX_V1
+        return jsonify({"status": "error", "reason": "This camera runs on its own computer and has no VIGIL box."}), 409
+    box = _box_for(site_id)
     b = request.get_json(silent=True) or {}
     ssid = str(b.get("ssid") or "").strip()
     pw = str(b.get("password") or "")
     if not ssid or len(ssid) > 32 or (pw and not 8 <= len(pw) <= 63):
         return jsonify({"status": "error", "reason": "Check the Wi-Fi name, and that the password has 8 to 63 characters."}), 400
-    r = _RELAY.get(site_id) or {}
-    online = bool(r.get("at")) and time.time() - r["at"] < 45
+    online = _box_online(box)
     if not online:
         return jsonify({"status": "error", "reason": "The box is not online right now, so it cannot be sent there. Use Set up the box instead."}), 409
-    q = [w for w in _RELAY_WIFI.get(site_id, []) if w["ssid"] != ssid]
-    _RELAY_WIFI[site_id] = q + [{"ssid": ssid, "password": pw, "at": time.time()}]
+    q = [w for w in _RELAY_WIFI.get(box, []) if w["ssid"] != ssid]
+    _RELAY_WIFI[box] = q + [{"ssid": ssid, "password": pw, "at": time.time()}]
     audit("box_wifi_queued", site_id=site_id)
     return jsonify({"status": "ok"})
 
@@ -785,9 +944,11 @@ def relay_open_setup(site_id):
     opens its setup Wi-Fi (VIGIL-<camera id>) within about 10 seconds, for 15 minutes."""
     if not (_role(site_id) == "owner" or g.is_admin):
         return jsonify({"status": "error", "reason": "only the owner can change the box"}), 403
-    r = _RELAY.get(site_id) or {}
-    online = bool(r.get("at")) and time.time() - r["at"] < 45
-    _RELAY_CMD[site_id] = time.time()
+    if not _has_box(sites().get(site_id) or {}):          # SETUP_NOBOX_V1
+        return jsonify({"status": "error", "reason": "This camera runs on its own computer and has no VIGIL box."}), 409
+    box = _box_for(site_id)
+    online = _box_online(box)
+    _RELAY_CMD[box] = time.time()
     return jsonify({"status": "ok", "box_online": online})
 
 
@@ -1358,10 +1519,17 @@ def relay_status_get(site_id):
     if not (_role(site_id) or g.is_admin):
         return jsonify({"status": "error", "reason": "not your camera"}), 403
     r = dict(_RELAY.get(site_id) or {})
-    age = time.time() - r["at"] if r.get("at") else None
     st = _STATUS.get(site_id, {})
-    return jsonify({"status": "ok", "box_online": age is not None and age < 45, "box_age_s": age,
-                    "box_wifi_name": "VIGIL-%s" % site_id, "setup_requested": site_id in _RELAY_CMD,
+    if not _has_box(sites().get(site_id) or {}):          # SETUP_NOBOX_V1: nothing to set up, say so
+        return jsonify({"status": "ok", "no_box": True, "box_online": False, "site_online": bool(st.get("online"))})
+    box = _box_for(site_id)                               # MULTI_CAM_V1
+    if box != site_id and r.get("box") != box and r.get("state") != "sending":
+        r = {k: v for k, v in _box_seen(box).items() if k not in ("state", "camera", "mode")}   # not reported on yet
+    age = time.time() - r["at"] if r.get("at") else None
+    return jsonify({"status": "ok", "box_online": _box_online(box), "box_age_s": age,
+                    "box": box, "own_box": box == site_id, "boxes": _box_choices(site_id),
+                    "on_box": sorted([box] + [c for c, v in _box_links().items() if v == box]),
+                    "box_wifi_name": "VIGIL-%s" % box, "setup_requested": box in _RELAY_CMD,
                     "state": r.get("state"), "camera": r.get("camera"), "wifi": r.get("wifi"),
                     "signal_dbm": r.get("signal_dbm"), "code": r.get("code"),
                     "power_low": bool(r.get("power_low_now") or r.get("power_low_since_boot")), "temp_c": r.get("temp_c"),

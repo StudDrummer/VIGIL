@@ -93,6 +93,13 @@ def render(st):
         if c.get("remote_url"):
             site["api_key"] = c["remote_key"]
             site["remote"] = True
+        elif c.get("pull_url"):
+            site["no_box"] = True              # SETUP_NOBOX_V1: the cloud fetches the video, no box involved
+        else:
+            # MULTI_CAM_V1: what a box needs to send this camera's video. The gateway hands it only to a
+            # box that proved its own key and that this camera's owner chose; never to an app.
+            site["stream"] = {"stream_user": c["stream_user"], "stream_pass": c["stream_pass"],
+                              "srt_passphrase": c["srt_passphrase"], "rtmp": camera_url(st, c)}
     _write(os.path.join(CONF, "sites.json"), json.dumps({"sites": sites}, indent=2), secret=True)
 
     # mediamtx: each camera may publish only to its own path; sites may only read.
@@ -598,13 +605,19 @@ def cmd_boxes(_a):
     print("Cloud runs %s\n" % stable)
     print("%-10s %-8s %-20s %-18s %-8s %s" % ("CAMERA", "BOX", "STATE", "WI-FI", "SIGNAL", "CODE"))
     for c in load().get("cameras", []):
+        if c.get("removed"):
+            continue
+        if c.get("remote_url") or c.get("pull_url"):       # SETUP_NOBOX_V1
+            print("%-10s %-8s %s" % (c["id"], "none", "has its own computer; no box to set up"))
+            continue
         b = boxes.get(c["id"]) or {}
         age = time.time() - b["at"] if b.get("at") else None
         seen = "online" if age is not None and age < 45 else ("never" if age is None else
                "%dm ago" % (age // 60) if age < 7200 else "%dh ago" % (age // 3600))
         print("%-10s %-8s %-20s %-18s %-8s %s" % (
             c["id"], seen, (b.get("state") or "-")[:20], (b.get("wifi") or "-")[:18],
-            ("%s dBm" % b["signal_dbm"]) if b.get("signal_dbm") is not None else "-", (b.get("code") or "-")[:7]))
+            ("%s dBm" % b["signal_dbm"]) if b.get("signal_dbm") is not None else "-", (b.get("code") or "-")[:7])
+            + ("   carried by VIGIL-%s" % b["box"] if b.get("box") and b["box"] != c["id"] else ""))
 
 
 def cmd_apns(a):

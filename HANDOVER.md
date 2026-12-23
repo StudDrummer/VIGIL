@@ -8,9 +8,31 @@ Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): f
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
 ## State (2026-12-22)
-- `stable` = 449181a (HOMES_V1 + HOME_SYNC_V2). `main` is ahead, waiting for "ship it": SETTINGS_FREE_V1 backend
-  (63ec46e) and everything under "Morning of 2026-12-22". App build 24 is on main.
+- `stable` = e97beae. `main` is ahead, waiting for "ship it": BACKUP_ROOT_V1 and everything under "Evening of
+  2026-12-22". App build 25 is on main; it also works with the cloud as it is on `stable`.
 - What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).
+
+### Evening of 2026-12-22 (app build 25): box setup, and one box for several cameras
+Setup did not work because the app offered to set up a box for a camera that has none (the home Jetson), so its
+Wi-Fi never appeared. Fixed, with what was found on the way:
+- SETUP_NOBOX_V1: the cloud says which cameras have no box; the app says so and offers the others.
+- SETUP_ONLINE_V1: a box that is already online skips the Wi-Fi steps. "Use it with a new camera" used to take a
+  working box off the home Wi-Fi for 15 minutes (its camera was not watching) for nothing.
+- SETUP_CODE_V1: the setup code was meant to fill itself in, but that line sat after a return and never ran.
+- The app no longer says "Joined" when iOS says so without having joined.
+- MULTI_CAM_V1: one box carries up to 4 cameras (its own and three more).
+  - The owner picks it in the app (POST /auth/site/<id>/relay/box, kept in site_prefs "box_of").
+  - The box's own report is answered with the extra cameras' stream settings ("cameras"); only boxes that report
+    version 3 get them. They are kept in /var/lib/vigil-relay/extra_cameras.json for a restart without internet.
+  - One worker per camera: own search, own ffmpeg, own report. One failing never stops another; the light shows the worst.
+  - Each extra camera is recognised by its Tapo camera account: vigilcam and that camera's own setup code.
+  - A camera's own box, if it has one, becomes a spare: it stops sending only while the shared box really sends,
+    and takes over by itself within about a minute if that stops.
+  - Each camera still needs its own server container (about 2 CPU cores).
+  - Tests: tests/test_multi_camera_box.py (real box and gateway code, stand-in cameras), test_cloud_sites_file.py,
+    ios-app/__tests__/BoxSetup.test.tsx. NOT tested yet: a real Pi 3 with two real cameras. Watch Wi-Fi signal,
+    temperature and dropped video for a day before relying on it, and try 2 cameras before 3 or 4.
+- Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
 ### Morning of 2026-12-22 (app build 24)
 App:

@@ -100,3 +100,10 @@ Tailscale account. Then:
 | `VIGIL_TAPO_IP` | Optional: the camera's address, skips the scan. |
 | `VIGIL_TAPO_STREAM` | `stream1` (high quality, default) or `stream2` (lower, for slow internet). |
 | `VIGIL_SOURCE_URL` | Optional: any other RTSP camera or a test video file instead of a Tapo. |
+
+## Several cameras on one box (MULTI_CAM_V1)
+One box can carry its own camera and up to three more in the same home. In the app: Settings, Camera, Set up the
+box, on the camera that needs a box, then "Use a box you already have". In Tapo, give that camera the camera
+account `vigilcam` with its own setup code as the password. Nothing is typed on the box.
+Each camera has its own files: `status.json` is the box's own camera, `status.home03.json` an extra one.
+Place the box where its Wi-Fi is strong: all the video passes through its one radio.
