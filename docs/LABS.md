@@ -1,8 +1,8 @@
 # Weekend labs: what to run, in what order, and what each result decides
 
 Everything runs **on the Jetson** (SSH in, then `tmux new -s lab` so a dropped connection loses nothing;
-reattach with `tmux attach -t lab`). First update the Jetson so it has these tools:
-`bash ~/VIGIL/jetson-backend/jetson_update.sh`. Use a thick mattress or crash pad for every fall.
+reattach with `tmux attach -t lab`). First get the newest lab scripts:
+`git -C ~/VIGIL pull --ff-only` (this does not touch the camera service). Use a thick mattress or crash pad for every fall.
 
 Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 

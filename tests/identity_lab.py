@@ -48,6 +48,17 @@ def sample(idmap):
     return shown, unsure
 
 
+def ask_who(idmap):
+    """NAME_CHECK_V1: a name typed differently than in the app scored that whole trial as wrong."""
+    known = {n.strip().lower(): n for n in idmap.values()}
+    while True:
+        typed = [w.strip() for w in input("Who will take part (names as in the app, comma separated)? ").split(",") if w.strip()]
+        bad = [w for w in typed if w.lower() not in known]
+        if typed and not bad:
+            return [known[w.lower()] for w in typed]
+        print("  VIGIL does not know %s. The names are: %s" % (", ".join(bad) or "nobody", ", ".join(sorted(set(known.values()))) or "none yet"))
+
+
 def run_trial(people_here, idmap):
     log = []
     t0 = time.time()
@@ -106,7 +117,7 @@ def main():
     print(__doc__)
     idmap = names()
     print("People VIGIL knows: %s" % (", ".join(sorted(set(idmap.values()))) or "nobody yet"))
-    who = [w.strip() for w in input("Who will take part (names as in the app, comma separated)? ").split(",") if w.strip()]
+    who = ask_who(idmap)
     results = {"people": who, "trials": []}
     try:
         for p in who:

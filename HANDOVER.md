@@ -41,6 +41,13 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   camera was offline; now it names the room.
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
+### Night of 2026-12-22: labs rehearsed
+- LAB_REHEARSAL_V1 (tests/test_lab_rehearsal.py) runs both labs start to finish with stand-ins. It found:
+  LONG_TRIAL_V1 (the 75 s trial's recording missed its own fall: the camera remembers 40 s), KEEP_RUNS_V1 (a second
+  run replaced the first run's scores), NAME_CHECK_V1 (a typed name that differs from the app scored a trial wrong).
+- Before the labs, on the Jetson: `git -C ~/VIGIL pull --ff-only`. It brings the lab scripts only; the camera service
+  runs its own copy in ~/passive-health-moniter and changes only with jetson_update.sh.
+
 ### Morning of 2026-12-22 (app build 24)
 App:
 - ALERT_WHO_V1: a fall alert put the resident's name on it even when VIGIL did not know who fell, and whole-room

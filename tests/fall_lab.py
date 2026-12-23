@@ -237,10 +237,22 @@ def falls_since(path, offset, t0=None, last_id=None):
     return [l.strip() for l in journal(t0 or time.time()) if l.startswith("[FALL] track=")]
 
 
-def countdown(s, msg):
+def countdown(s, msg, each=None):
     for r in range(s, 0, -1):
         sys.stdout.write("\r    %s %2ds " % (msg, r)); sys.stdout.flush(); time.sleep(1)
+        if each:
+            each(s - r + 1)
     print("\r    %s done.   " % msg)
+
+
+def perform(name, secs):
+    """The trial itself. LONG_TRIAL_V1: the camera remembers the last 40 s, so a longer trial is also saved
+    every 34 s on the way; before, a fall at the start of the 75 s trial was missing from its own recording."""
+    def save(done):
+        if done % 34 == 0 and secs - done > 2:
+            with open(FLAG, "w") as f:
+                f.write("%s_part%d" % (name, done // 34))
+    countdown(secs, "go", save)                  # one countdown to the end: "done" is shown only when it is over
 
 
 def pack(results, name="lab_results.json"):
@@ -418,6 +430,8 @@ def main():
             results, start = prev, len(prev) + 1
     except Exception:
         pass
+    if not results and os.path.exists(saved):          # KEEP_RUNS_V1: a new run never replaces an older run's scores
+        os.replace(saved, "%s_%s.json" % (saved[:-5], time.strftime("%m%d_%H%M%S")))
     import atexit
     atexit.register(lab_flag, False)          # never leave phones silenced after the lab
     input("Press Enter when the room is clear, the mattress is down and you are ready...")
@@ -435,7 +449,7 @@ def main():
             if clip:
                 clip.start(os.path.join(PROBES, "videos", name + ".mp4"))
             countdown(3, "get ready")
-            countdown(secs, "go")
+            perform(name, secs)
             if clip:
                 clip.stop()
             with open(FLAG, "w") as f:
