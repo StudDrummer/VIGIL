@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (25)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (26)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -100,7 +100,7 @@ const AX = axios.create({
 const SK_CLOUD      = '@vigil_cloud_v1';
 const DEFAULT_CLOUD = 'https://api.vigilhealth.me';
 type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolean|null;ntfy_topic?:string;last_seen?:number|null;
-  no_box?:boolean;   // SETUP_NOBOX_V1: runs on its own computer
+  no_box?:boolean;box?:string;   // MULTI_CAM_V1: the box that carries it; SETUP_NOBOX_V1: runs on its own computer
   video_locked?:boolean;plan?:string;plan_until?:string|null;   // PRIVACY_LOCK_V1, PLAN_V1
   consent_at?:string|null;consent_who?:string;consent_notice?:boolean};   // CONSENT_V1
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
@@ -4627,8 +4627,8 @@ function ZoneEditor({serverUrl,onClose}:{serverUrl:string;onClose:()=>void}){
 const OField=({label,value,onChange,placeholder,keyboard='default',note}:any)=>(
   <View style={{paddingHorizontal:16,paddingVertical:12,borderBottomWidth:1,borderBottomColor:C.hair}}>
     <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between'}}>
-      <Text style={{color:C.text,fontSize:15}}>{label}</Text>
-      <KInput style={{color:C.text,fontSize:15,textAlign:'right',flex:1,marginLeft:16,paddingVertical:6}} value={value} onChange={onChange} placeholder={placeholder} placeholderTextColor={C.muted} keyboardType={keyboard} autoCapitalize="none" autoCorrect={false} returnKeyType="done"/>
+      <Text style={{color:C.text,fontSize:15,flexShrink:0}}>{label}</Text>
+      <KInput style={{color:C.text,fontSize:15,textAlign:'right',flex:1,minWidth:0,marginLeft:16,paddingVertical:6}} value={value} onChange={onChange} placeholder={placeholder} placeholderTextColor={C.muted} keyboardType={keyboard} autoCapitalize="none" autoCorrect={false} returnKeyType="done"/>
     </View>
     {note&&<Text style={{color:C.muted,fontSize:11,marginTop:4}}>{note}</Text>}
   </View>
@@ -6386,7 +6386,7 @@ export default function App() {
 
       <Text style={s.secHeader}>Alerts</Text>
       <View style={s.settGrp}>
-        <OField label="Emergency Phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Someone who can get there quickly. A Call button for them shows when someone may have fallen. VIGIL does not call or text them by itself."/>
+        <OField label="Emergency phone" value={emergencyPhone} onChange={setEmergencyPhone} placeholder="+1 (206) 555-0000" keyboard="phone-pad" note="Someone who can get there quickly. A Call button for them shows when someone may have fallen. VIGIL does not call or text them by itself."/>
         <OField label="Emergency Email" value={emergencyEmail} onChange={setEmergencyEmail} placeholder="Optional" keyboard="email-address" note="Kept for your records. To send someone fall emails, share the camera with them in Account."/>
         <OField label="Your Name" value={responderName}
           onChange={(v:string)=>{setResponderName(v);AsyncStorage.setItem('vigil_caregiver_name',v.trim()).catch(()=>{});}}
@@ -6441,7 +6441,7 @@ export default function App() {
               <View style={{width:9,height:9,borderRadius:6,marginRight:10,backgroundColor:site.online===false?C.red:site.online?C.green:C.sub}}/>
               <View style={{flex:1}}>
                 <Text style={{color:C.text,fontSize:15,fontWeight:site.id===cloud.siteId?'700':'400'}}>{site.name}</Text>
-                <Text style={{color:C.muted,fontSize:12}}>{site.home&&site.home!==site.name?site.home+'  ·  ':''}Box VIGIL-{site.id}</Text>
+                <Text style={{color:C.muted,fontSize:12}}>{site.home&&site.home!==site.name?site.home+'  ·  ':''}{site.no_box?'Runs on its own computer':`Box VIGIL-${site.box||site.id}`}</Text>
               </View>
               {site.id===cloud.siteId&&<Text style={{color:C.green,fontSize:13,fontWeight:'600'}}>Viewing</Text>}
               <TouchableOpacity onPress={()=>setSiteEdit(site)} hitSlop={{top:10,bottom:10,left:10,right:10}} style={{marginLeft:14}}>
@@ -6449,7 +6449,7 @@ export default function App() {
             </TouchableOpacity>
           ))}
           {!!cloud.siteId&&!cloud.sites.find(x=>x.id===cloud.siteId)?.no_box&&<TouchableOpacity onPress={()=>setBoxAgain(true)} style={{paddingTop:12}}>
-            <Text style={{color:C.blue,fontSize:15}}>Set up the box for {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'this camera'} (VIGIL-{cloud.siteId})</Text>
+            <Text style={{color:C.blue,fontSize:15}}>Set up the box for {cloud.sites.find(x=>x.id===cloud.siteId)?.name||'this camera'} (VIGIL-{cloud.sites.find(x=>x.id===cloud.siteId)?.box||cloud.siteId})</Text>
             <Text style={{color:C.muted,fontSize:12,marginTop:2}}>New Wi-Fi, new house, or a new camera. For another camera, tap it above first.</Text></TouchableOpacity>}
           <TouchableOpacity style={[s.btnPrimary,{marginTop:16,backgroundColor:C.card,borderWidth:1,borderColor:C.border}]}
             onPress={()=>Alert.alert('Sign out of VIGIL Cloud?','VIGIL keeps watching. This phone stops getting alerts until you sign in again.',[{text:'Cancel',style:'cancel'},{text:'Sign out',style:'destructive',onPress:()=>{AsyncStorage.removeItem('vigil_push_paused').catch(()=>{});disablePush(cloud).finally(()=>{AX.post(`${cloud.gateway}/auth/logout`).catch(()=>{});enterCloud(null);});}}])}>
@@ -6871,7 +6871,7 @@ export default function App() {
                         <View style={{width:10,height:10,borderRadius:6,marginRight:14,backgroundColor:x.online===false?C.red:x.online?C.green:C.sub}}/>
                         <View style={{flex:1}}>
                           <Text style={{color:C.text,fontSize:17,fontWeight:on?'700':'500'}}>{x.name}</Text>
-                          <Text style={{color:x.online===false?C.red:C.muted,fontSize:12,marginTop:2}}>{x.online===false?`Offline: check box VIGIL-${x.id} and its camera are plugged in`:x.online?'Watching':'Connecting...'}</Text>
+                          <Text style={{color:x.online===false?C.red:C.muted,fontSize:12,marginTop:2}}>{x.online===false?(x.no_box?'Offline: check the camera and its computer are plugged in':`Offline: check box VIGIL-${x.box||x.id} and this camera are plugged in`):x.online?'Watching':'Connecting...'}</Text>
                         </View>
                         {on&&<Text style={{color:C.green,fontSize:14,fontWeight:'700'}}>Viewing</Text>}
                         <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Change the home or room of ${x.name}`} hitSlop={{top:10,bottom:10,left:10,right:10}} style={{minHeight:44,justifyContent:'center',paddingLeft:14}}

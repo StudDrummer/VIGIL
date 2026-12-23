@@ -242,6 +242,7 @@ def public_site(s, _names=None, _prefs=None):
             "last_seen": st.get("last_seen"), "url_path": "/s/%s" % s["id"],
             "video_locked": pf.get("video_locked") == "1",
             "no_box": bool(s.get("remote") or s.get("no_box")),      # SETUP_NOBOX_V1
+            "box": pf.get("box_of") if pf.get("box_of") in sites() else s["id"],      # MULTI_CAM_V1
             "plan": pf.get("plan") if pf.get("plan") in PLANS else "pilot", "plan_until": pf.get("plan_until") or None,
             # CONSENT_V1: who agreed to this camera, and when (shown to everyone on the camera)
             "consent_at": pf.get("consent_at") or None, "consent_who": pf.get("consent_who") or "",

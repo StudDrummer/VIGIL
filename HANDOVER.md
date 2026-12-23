@@ -8,11 +8,10 @@ Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): f
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
 ## State (2026-12-22)
-- `stable` = e97beae. `main` is ahead, waiting for "ship it": BACKUP_ROOT_V1 and everything under "Evening of
-  2026-12-22". App build 25 is on main; it also works with the cloud as it is on `stable`.
+- Shipped 2026-12-22 evening: everything under "Evening of 2026-12-22", and BACKUP_ROOT_V1. App build 26 is on main.
 - What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).
 
-### Evening of 2026-12-22 (app build 25): box setup, and one box for several cameras
+### Evening of 2026-12-22 (app build 26): box setup, and one box for several cameras
 Setup did not work because the app offered to set up a box for a camera that has none (the home Jetson), so its
 Wi-Fi never appeared. Fixed, with what was found on the way:
 - SETUP_NOBOX_V1: the cloud says which cameras have no box; the app says so and offers the others.

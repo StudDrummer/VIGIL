@@ -91,6 +91,8 @@ def test_choosing_a_box():
     assert got["cameras"][0]["stream_pass"] == "sp-home02" and got["cameras"][0]["setup_code"] == "CODE02XX"
     s = status("home02")
     assert s["box"] == "home01" and s["box_wifi_name"] == "VIGIL-home01" and s["own_box"] is False and s["box_online"]
+    lst = {x["id"]: x for x in C.post("/auth/site/home01/settings", json={}, headers=ME).json["sites"]}
+    assert lst["home02"]["box"] == "home01" and lst["home01"]["box"] == "home01" and lst["home00"]["no_box"]
     assert s["state"] is None                                                     # not looked for yet
     assert "cameras" not in post("home01", "sending", version=2).json             # an old box gets nothing new
     assert choose("home01", "home03").status_code == 409                          # no chains
