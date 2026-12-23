@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (26)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (27)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -254,7 +254,7 @@ function toast(text:string,o:{detail?:string;undo?:()=>void;ms?:number}={}){
   const t={id:++toastN,text,detail:o.detail,undo:o.undo,ms:o.ms||(o.undo?6000:3000)};
   TOAST_SUBS.forEach(f=>f(t));
 }
-function ToastHost(){
+function ToastHost({bottom}:{bottom:number}){   // TOAST_ABOVE_BAR_V1: it used to rest behind the tab bar
   const [t,setT]=useState<ToastMsg|null>(null);
   const y=useRef(new Animated.Value(120)).current;
   useEffect(()=>{
@@ -268,7 +268,7 @@ function ToastHost(){
     TOAST_SUBS.add(f);return()=>{TOAST_SUBS.delete(f);clearTimeout(timer);};
   },[y]);
   if(!t)return null;
-  return(<Animated.View pointerEvents="box-none" style={{position:'absolute',left:16,right:16,bottom:96,transform:[{translateY:y}]}}>
+  return(<Animated.View pointerEvents="box-none" style={{position:'absolute',left:16,right:16,bottom,transform:[{translateY:y}]}}>
     <View accessibilityLiveRegion="polite" style={{flexDirection:'row',alignItems:'center',backgroundColor:C.cardHi,borderRadius:14,borderCurve:'continuous',
       paddingHorizontal:16,paddingVertical:12,shadowColor:'#000',shadowOpacity:0.4,shadowRadius:16,shadowOffset:{width:0,height:6}}}>
       <View style={{flex:1}}>
@@ -4794,6 +4794,8 @@ export default function App() {
   },[]);
   // IN_VIEW_LIVE_V1: exactly who is in the camera picture right now.
   const [inViewList,setInViewList]=useState<{id:string;name:string|null;is_resident:number;track?:number|null}[]>([]);
+  const [rootH,setRootH]=useState(0);const [barTop,setBarTop]=useState(0);   // TOAST_ABOVE_BAR_V1
+  const barH=rootH>barTop&&barTop>0?rootH-barTop:117;
   const [boxAgain,setBoxAgain]=useState(false);   // APP_SETUP_V1: new Wi-Fi or new camera account
   const [switcher,setSwitcher]=useState(false);   // CAMERA_SWITCHER_V1
   const [siteEdit,setSiteEdit]=useState<CloudSite|null>(null);   // SITE_NAMES_V1
@@ -5577,6 +5579,11 @@ export default function App() {
     load(); const id=setInterval(load,20000);
     return()=>{alive=false;clearInterval(id);};
   },[gw,nSites,demoMode,activeTab,cloud?.siteId]);
+  // PARKED_PHONE_V1: if VIGIL was closed in the middle of setup, this phone can stay on the box's own Wi-Fi and
+  // keep that box off the home Wi-Fi. Opening VIGIL lets go of it.
+  useEffect(()=>{
+    if(cloud)cloud.sites.forEach(x=>{try{Hotspot?.leave?.(`VIGIL-${x.id}`);}catch(_e){}});
+  },[!!cloud]);
   const refreshCloudSites=useCallback(async()=>{
     if(!cloudRef.current)return;
     try{
@@ -6221,11 +6228,14 @@ export default function App() {
     return p.message??'An alert was triggered by VIGIL.';
   };
 
+  // OFFLINE_NOT_CLEAR_V1: a camera that is offline cannot raise an alert, so the list is not "all clear"
+  const offRooms=cloud&&!demoMode?homeSitesOf(cloud.sites,cloud.siteId).filter(x=>x.online===false).map(x=>x.name):[];
   const renderAlerts=()=>(
     <ScrollView showsVerticalScrollIndicator={false} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
       <View style={s.pageHead}>
         <Text style={s.pageTitle}>Alerts</Text>
-        <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:silentRooms.length?'No open alerts from the rooms that answered':'All clear'}</Text>
+        <Text style={s.pageSub}>{alertCount>0?`${alertCount} ${alertCount===1?'needs':'need'} attention`:silentRooms.length?'No open alerts from the rooms that answered':offRooms.length?'No open alerts':'All clear'}</Text>
+        {offRooms.length>0&&<Text style={{color:C.orange,fontSize:13,marginTop:6,lineHeight:18}}>{`${offRooms.join(' and ')} ${offRooms.length>1?'are':'is'} offline. VIGIL cannot see falls there until ${offRooms.length>1?'they are':'it is'} back.`}</Text>}
         {silentRooms.length>0&&<Text style={{color:C.orange,fontSize:13,marginTop:6,lineHeight:18}}>{`Could not reach ${silentRooms.join(', ')} just now. New alerts from there are not in this list.`}</Text>}
         {alerts.length>0&&<TouchableOpacity accessibilityRole="button" hitSlop={SLOP} style={{position:'absolute',right:16,top:14,padding:6}}
           onPress={async()=>{   // CLEAR_ALERTS_V1 + UNDO_CLEAR_V1: clear at once, Undo for a few seconds instead of "Are you sure?"
@@ -6805,7 +6815,7 @@ export default function App() {
   ];
 
   return(
-    <SafeAreaView style={s.root}>
+    <SafeAreaView style={s.root} onLayout={e=>setRootH(e.nativeEvent.layout.height)}>
       <StatusBar barStyle="light-content"/>
 
       <Modal visible={boxAgain} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setBoxAgain(false)}>
@@ -7058,9 +7068,9 @@ export default function App() {
         {activeTab==='settings'&&renderSettings()}
       </View>
 
-      <ToastHost/>
+      <ToastHost bottom={barH+12}/>
       {/* Tab bar */}
-      <View style={s.tabBar}>
+      <View style={s.tabBar} onLayout={e=>setBarTop(e.nativeEvent.layout.y)}>
         {TABS.map(([key,label])=>{
           const active=activeTab===key; const color=active?C.green:C.muted;
           return(

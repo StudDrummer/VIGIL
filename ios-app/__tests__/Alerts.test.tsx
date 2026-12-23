@@ -202,3 +202,16 @@ it('never carries a phone number or name from one home to another', async () => 
   const reset = src.slice(src.indexOf('const resetSiteData='), src.indexOf('const enterCloud='));
   for (const f of ['setEmergencyPhone', 'setEmergencyEmail', 'setResidentName']) expect(reset).toContain(f + "('')");
 });
+
+it('never says all clear while a camera is offline', async () => {
+  const keep = mockAlerts.splice(0); SITES[0].online = false;
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(6000);
+  await press(tree, 'Alerts');
+  const t = text(tree.toJSON());
+  expect(t).not.toContain('All clear');
+  expect(t).toContain('Living room is offline. VIGIL cannot see falls there until it is back.');
+  SITES[0].online = true; mockAlerts.push(...keep);
+  await act(async () => tree.unmount());
+});

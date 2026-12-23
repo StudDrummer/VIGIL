@@ -212,6 +212,33 @@ def test_online_without_camera_account_stays_online():
         ws.has_camera_account = real
 
 
+def test_parked_phone_does_not_keep_the_box_off_wifi():
+    """PARKED_PHONE_V1: a phone that joined the setup Wi-Fi and was then forgotten there (its owner went on with
+    something else) kept the box off the home Wi-Fi, and its cameras blind, for as long as it stayed in range."""
+    def run(using):
+        reset()
+        W["clients"] = 1
+        ws.NET["hotspot_since"], ws.NET["setup_used"] = 1000, None
+        open(ws.FLAG, "w").close()
+        got = []
+        for t in range(1015, 1000 + 3600, 15):
+            if using:
+                ws.NET["setup_used"] = t
+            got.append(ws.tick(t))
+        return got
+    got = run(False)
+    assert set(got[:100]) == {"hotspot"}, got[:100]                      # 25 minutes: time to finish setting up
+    assert "left hotspot to look for saved Wi-Fi" in got[100:125] and got[-1] == "internet", got[100:]
+    assert set(run(True)) == {"hotspot"}                                 # the setup page is in use: it stays
+    os.remove(ws.FLAG)
+    reset()
+    W.update(saved=[], clients=1)                                        # nothing saved: nowhere to go back to
+    ws.NET["hotspot_since"], ws.NET["setup_used"] = 1000, None
+    open(ws.FLAG, "w").close()
+    assert ws.tick(9000) == "hotspot"
+    os.remove(ws.FLAG)
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

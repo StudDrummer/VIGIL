@@ -216,6 +216,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._from_setup_wifi():
             return self._json(403, {"status": "error", "reason": "join the box's setup Wi-Fi first"})
+        if self.path.startswith("/api/"):                       # the VIGIL app is on its setup screen
+            NET["setup_used"] = time.time()
         if self.path.startswith("/api/info"):
             cfg = load_env()
             return self._json(200, {"box": "vigil-relay", "camera_id": cfg.get("VIGIL_CAMERA_ID", ""),
@@ -234,6 +236,7 @@ class H(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = 0
+        NET["setup_used"] = time.time()
         if n < 0 or n > 16384:
             return self._json(413, {"status": "error", "reason": "too large"})
         if self.path.startswith("/api/setup"):
@@ -322,7 +325,8 @@ def try_join(ssid, pw):
 #    a phone is connected to it right now.
 REBOOT_FILE = os.environ.get("VIGIL_LAST_REBOOT", "/var/lib/vigil-relay/last_reboot")
 NET = {"offline_since": None, "level": 0, "hotspot_since": None, "retries_fixed": set(),
-       "gone_checked": False, "local_since": None, "forced_until": 0.0, "ever_online": False, "cant_join": False}
+       "gone_checked": False, "local_since": None, "forced_until": 0.0, "ever_online": False, "cant_join": False,
+       "setup_used": None}
 OPEN_SETUP_FLAG = os.environ.get("VIGIL_OPEN_SETUP_FLAG", "/run/vigil-relay/open-setup")
 ADD_WIFI_FILE = os.environ.get("VIGIL_ADD_WIFI_FILE", "/run/vigil-relay/add-wifi.json")
 
@@ -353,6 +357,7 @@ def take_wifi_from_app():
 
 
 FORCED_S = 15 * 60          # OPEN_SETUP_V1: asked from the app: the setup Wi-Fi stays up this long
+PARKED_S = 30 * 60          # PARKED_PHONE_V1: a phone on the setup Wi-Fi that uses nothing for this long is forgotten there
 STEP_ASIDE_S = 240          # STAY_CONNECTED_V1: with a saved Wi-Fi, the hotspot looks for it every 4 minutes,
                             # so a box comes back by itself within minutes when the Wi-Fi returns
 
@@ -494,7 +499,8 @@ def tick(now=None):
             return "hotspot"                                    # asked from the app: stay up for the person
         # ONLINE_FIRST_V1: step aside even without a camera account, so the box can get online,
         # update itself and be reached from home; the app opens setup again when it needs it.
-        if (saved or wired()) and now - (NET["hotspot_since"] or now) >= STEP_ASIDE_S and not hotspot_clients():
+        if (saved or wired()) and now - (NET["hotspot_since"] or now) >= STEP_ASIDE_S and \
+                (not hotspot_clients() or now - max(NET["hotspot_since"] or now, NET.get("setup_used") or 0) >= PARKED_S):
             hotspot_off()                                       # step aside and look for the saved Wi-Fi
             # check again 20 s from now (not 60): if the saved Wi-Fi is still not there, the setup
             # Wi-Fi is back almost at once for anyone trying to join it

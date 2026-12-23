@@ -8,10 +8,10 @@ Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): f
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
 ## State (2026-12-22)
-- Shipped 2026-12-22 evening: everything under "Evening of 2026-12-22", and BACKUP_ROOT_V1. App build 26 is on main.
+- Shipped 2026-12-22 evening: everything under "Evening of 2026-12-22", and BACKUP_ROOT_V1. App build 27 is on main.
 - What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).
 
-### Evening of 2026-12-22 (app build 26): box setup, and one box for several cameras
+### Evening of 2026-12-22 (app build 27): box setup, and one box for several cameras
 Setup did not work because the app offered to set up a box for a camera that has none (the home Jetson), so its
 Wi-Fi never appeared. Fixed, with what was found on the way:
 - SETUP_NOBOX_V1: the cloud says which cameras have no box; the app says so and offers the others.
@@ -34,6 +34,11 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   - Tests: tests/test_multi_camera_box.py (real box and gateway code, stand-in cameras), test_cloud_sites_file.py,
     ios-app/__tests__/BoxSetup.test.tsx. NOT tested yet: a real Pi 3 with two real cameras. Watch Wi-Fi signal,
     temperature and dropped video for a day before relying on it, and try 2 cameras before 3 or 4.
+- PARKED_PHONE_V1: home01's box was off the home Wi-Fi for 5 hours on 2026-12-22 with its setup Wi-Fi still visible.
+  A phone joined to the setup Wi-Fi kept the box there without end. Now 30 minutes without using the setup page ends
+  it, and VIGIL lets go of box Wi-Fi when it opens. This cause fits but was not confirmed on the box (no logs seen).
+- TOAST_ABOVE_BAR_V1: messages rested half behind the tab bar. OFFLINE_NOT_CLEAR_V1: Alerts said "All clear" while a
+  camera was offline; now it names the room.
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
 ### Morning of 2026-12-22 (app build 24)
