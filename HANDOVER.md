@@ -28,6 +28,9 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   - Each extra camera is recognised by its Tapo camera account: vigilcam and that camera's own setup code.
   - A camera's own box, if it has one, becomes a spare: it stops sending only while the shared box really sends,
     and takes over by itself within about a minute if that stops.
+  - HANDOVER_V1: two boxes sending one camera knock each other off the video server without end (reproduced with two
+    box programs). The new box now finds the camera, waits until the old one has stopped, then sends. If it cannot
+    send, the camera's own box goes back to work and is left alone for 10 minutes. tests/test_box_handover.py.
   - Each camera still needs its own server container (about 2 CPU cores).
   - Tests: tests/test_multi_camera_box.py (real box and gateway code, stand-in cameras), test_cloud_sites_file.py,
     ios-app/__tests__/BoxSetup.test.tsx. NOT tested yet: a real Pi 3 with two real cameras. Watch Wi-Fi signal,

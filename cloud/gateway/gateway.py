@@ -728,6 +728,16 @@ def relay_status_post(site_id):
         if links.get(site_id) != frm:
             return jsonify({"status": "ok", "stop": True})       # this camera is not on that box any more
         spare = _RELAY_OWN.get(site_id) or {}
+        if rec["state"] == "sending":
+            _HOST_OK[site_id] = rec["at"]
+            if time.time() - _HAND.get(site_id, 0) > 45:
+                _HAND.pop(site_id, None)                         # that handover worked: no waiting next time
+        elif rec["state"] == "found" and spare.get("state") in ("sending", "found") and time.time() - spare["at"] < 45:
+            # HANDOVER_V1: the camera's own box is still sending. Ask it to stop first: two senders knock each
+            # other off the video server. If this box then fails to send, the own box keeps it for 10 minutes.
+            if time.time() - _HAND.get(site_id, 0) > 600:
+                _HAND[site_id] = time.time()
+            return jsonify({"status": "ok", "wait": True})
         if rec["state"] != "sending" and spare.get("state") == "sending" and time.time() - spare["at"] < 45:
             return jsonify({"status": "ok"})                     # its own box is sending: that is the true state
         _RELAY[site_id] = rec
@@ -736,7 +746,11 @@ def relay_status_post(site_id):
     host = (links or {}).get(site_id)
     now_ = _RELAY.get(site_id) or {}
     # its own box is a spare while another box carries it: it sends only while the other one does not
-    standby = bool(host and now_.get("box") == host and now_.get("state") == "sending" and time.time() - now_.get("at", 0) < 45)
+    by_host = bool(host) and now_.get("box") == host
+    t = time.time()
+    standby = bool(host) and (t - _HOST_OK.get(site_id, 0) < 45 or t - _HAND.get(site_id, 0) < 45
+                              or (by_host and now_.get("state") == "sending" and t - now_.get("at", 0) < 45)
+                              or (by_host and t - _BOOT < 60))      # VIGIL Cloud itself just restarted
     _RELAY_OWN[site_id] = rec
     if not host or (not standby and (rec["state"] == "sending" or time.time() - now_.get("at", 0) >= 45)):
         _RELAY[site_id] = rec
@@ -773,6 +787,9 @@ def _save_relay():
 # (the camera id on the box's card) that carries it; nothing there means its own box.
 MAX_PER_BOX = 4            # the box's own camera and three more; a Pi 3 has one 2.4 GHz radio
 MULTI_VERSION = 3          # boxes report version 3 once they can carry more than one camera
+_HOST_OK = {}              # when the shared box last said it is sending this camera
+_HAND = {}                 # HANDOVER_V1: when the camera's own box was last asked to make way
+_BOOT = time.time()
 _RELAY_OWN = {}            # what a camera's own box says while another box carries it
 
 
@@ -887,6 +904,8 @@ def relay_choose_box(site_id):
             db().execute("INSERT OR REPLACE INTO site_names (site_id, name, home) VALUES (?,?,?)", (site_id, nm, there))
             db().commit()
     _set_pref(site_id, "box_admin", "1" if box and not (_role(site_id) == "owner" and _role(box) == "owner") else "")
+    _HOST_OK.pop(site_id, None)
+    _HAND.pop(site_id, None)
     _set_pref(site_id, "box_of", box)
     audit("box_shared:%s" % box if box else "box_own", site_id=site_id)
     return jsonify({"status": "ok", "box": box or site_id})

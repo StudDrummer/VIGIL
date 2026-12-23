@@ -231,8 +231,8 @@ def valid_extra(items):
                  for k in ("id", "stream_user", "stream_pass", "srt_passphrase"))
         code = "".join(ch for ch in str(c.get("setup_code") or "") if ch.isalnum()).upper()
         if ok and len(code) >= 8 and c["id"] not in [o["id"] for o in out]:
-            out.append({k: c[k] for k in ("id", "stream_user", "stream_pass", "srt_passphrase")}
-                       | {"setup_code": code, "rtmp": str(c.get("rtmp") or "")})
+            out.append(dict({k: c[k] for k in ("id", "stream_user", "stream_pass", "srt_passphrase")},
+                            setup_code=code, rtmp=str(c.get("rtmp") or "")))
     return out[:MAX_EXTRA]
 
 
@@ -279,6 +279,29 @@ def extra_cfg(cam_id):
     return cfg
 
 
+_ANSWER = {}                                       # extra camera id -> (when asked, wait?)
+
+
+def wait_for_turn(cfg, ip, leave):
+    """HANDOVER_V1: two boxes sending one camera knock each other off the video server without end. An extra
+    camera is sent only once the cloud says its own box has stopped. No answer at all: send anyway."""
+    cam, t0 = cfg["VIGIL_CAMERA_ID"], time.time()
+    told = False
+    while not leave():
+        report({"state": "found", "camera": ip}, cfg)
+        time.sleep(1)
+        at, wait = _ANSWER.get(cam, (0, False))
+        if at < t0 - 0.01:
+            if time.time() - t0 > 15:
+                return True
+        elif not wait:
+            return True
+        elif not told:
+            told = True
+            log("%s: found; waiting for its own box to stop sending" % cam)
+    return False
+
+
 def report(kw, cam=None):
     """SETUP_LIVE_V1: tell VIGIL Cloud how far the box got, at most every 10 s
     (at once when the state changes). Never blocks the relay.
@@ -288,7 +311,7 @@ def report(kw, cam=None):
     now = time.time()
     extra = cfg.get("VIGIL_EXTRA") == "1"
     last = _REPORTS.setdefault(cam_id, {"last": 0.0, "state": None}) if extra else _REPORT
-    if not (host and key and cam_id) or (kw.get("state") == last["state"] and now - last["last"] < 10):
+    if not (host and key and cam_id) or (kw.get("state") == last["state"] and now - last["last"] < (3 if kw.get("state") == "found" else 10)):
         return
     last.update(last=now, state=kw.get("state"))
 
@@ -307,6 +330,7 @@ def report(kw, cam=None):
             rj = json.loads(reply.decode() or "{}")
             # MULTI_CAM_V1: an older cloud sends none of these, and then nothing changes
             if extra:
+                _ANSWER[cam_id] = (now, bool(rj.get("wait")))
                 if rj.get("stop"):
                     _STOPPED.add(cam_id)
             else:
@@ -886,6 +910,11 @@ def run_camera(get_cfg, light):
             time.sleep(15)
             continue
         _IN_USE[cam] = ip
+        if own:
+            if not wait_for_turn(cfg, ip, leave):
+                continue
+        else:
+            report({"state": "found", "camera": ip})
         ran = stream(cfg, ip, mode, light, leave)
         if leave():
             continue

@@ -32,6 +32,7 @@ os.environ.update(VIGIL_CONFIG=os.path.join(TMP, "config"), VIGIL_DATA=os.path.j
 sys.path.insert(0, os.path.join(HERE, "..", "cloud", "gateway"))
 sys.path.insert(0, os.path.join(HERE, "..", "relay"))
 import gateway as gw  # noqa: E402
+gw._BOOT -= 100                 # not just after a restart of the cloud
 import vigil_relay as vr  # noqa: E402
 
 C = gw.app.test_client()
@@ -109,6 +110,7 @@ def test_own_box_is_a_spare():
     post("home02", "sending", box="home01")
     assert post("home02", "sending").json["standby"] is True                      # carried: it stops sending
     assert status("home02")["state"] == "sending"
+    gw._HOST_OK["home02"] -= 60
     gw._RELAY["home02"]["at"] -= 60                                               # the shared box goes quiet
     assert post("home02", "standby").json["standby"] is False                     # its own box takes over by itself
     post("home02", "sending")
