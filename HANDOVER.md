@@ -126,10 +126,10 @@ Cloud:
   (relay/wifi_check.sh) says why a box's Wi-Fi is weak. Tested against a pretend sensor only: the real one arrives
   2026-12-27. tests/test_radar.py, tests/test_radar_setup.py.
 
-- Branch `after-labs` (NOT on main, so the labs measure today's code): SENSOR_OFFLINE_V1 (a room sensor that stops
+- Shipped 2026-12-23 on the owner's "ship everything" (was branch `after-labs`): SENSOR_OFFLINE_V1 (a room sensor that stops
   reporting is announced like a camera, shown in Homes and rooms, and can be removed; app build 28) and
   STRONGER_WIFI_V1 (a box with weak Wi-Fi moves to a closer access point of the same network, at most once in 6 h).
-  Merge after the labs, then "ship it". Neither has run on a real box yet.
+  The home Jetson is not updated until the labs are done. App build 28 still has to be built on the Mac.
 
 - SETTINGS_FREE_V1 (main, app build 22; its gateway and server parts not shipped): Settings, Camera, "Change your setup"
   reopens each part of setup (home and room, people and details, consent, privacy); a new camera asks which home it is
