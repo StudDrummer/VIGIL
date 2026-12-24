@@ -121,6 +121,11 @@ Cloud:
   Confirmed face templates are shared (checked against everyone else before learning). /auth/home/<site>/today adds
   minutes over rooms. App: the chosen person stays chosen between rooms, one step to join cameras into a home.
 
+- RADAR_V1 (main, new files only; no box, cloud or Jetson runs it until asked): relay/radar/ drives a DFRobot C1001
+  fall radar on a box's pins 2, 6, 8, 10, runs a guided bathroom test and reports honest ranges; WIFI_CHECK_V1
+  (relay/wifi_check.sh) says why a box's Wi-Fi is weak. Tested against a pretend sensor only: the real one arrives
+  2026-12-27. tests/test_radar.py, tests/test_radar_setup.py.
+
 - SETTINGS_FREE_V1 (main, app build 22; its gateway and server parts not shipped): Settings, Camera, "Change your setup"
   reopens each part of setup (home and room, people and details, consent, privacy); a new camera asks which home it is
   in; details can be blanked; phone alerts can be turned off per phone; password and email can be changed (/auth/email,
