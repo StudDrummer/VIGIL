@@ -3,7 +3,8 @@
 
     python3 ~/VIGIL/tests/fall_lab.py --video            # once: records a clip of every trial
     bash ~/VIGIL/tools/export_engines.sh                 # once: TensorRT engines (3-5x faster, same accuracy)
-    python3 ~/VIGIL/tools/pose_compare.py                # today's model vs its engine vs YOLO26 n and s
+    python3 ~/VIGIL/tools/pose_compare.py                # today's model vs YOLO26 n, s, m and YOLO11 m
+    python3 ~/VIGIL/tools/pose_compare.py --only night   # only the clips from the dark (or: --only day)
     python3 ~/VIGIL/tools/pose_compare.py A.pt B.engine  # any models, the first is the baseline
     python3 ~/VIGIL/tools/pose_compare.py --tracker ~/VIGIL/jetson-backend/vigil_botsort.yaml
     python3 ~/VIGIL/tools/pose_compare.py --speed        # speed only: needs no clips and nobody on camera
@@ -89,7 +90,9 @@ def keypoint_tracks(model, path, tracker_cfg, imgsz=None):
             confs.append(float(kp[:, 2].mean()))
             low.append(float(kp[LOWER, 2].mean()))
     cap.release()
-    return tracks, shape, {"ms": ms[3:] or ms,           # the first frames include warm-up
+    t0, t1 = (times[0], times[min(n, len(times)) - 1]) if times and n else (0.0, n / 15.0)
+    return tracks, shape, {"span": (t0, t1),
+                           "ms": ms[3:] or ms,           # the first frames include warm-up
                            "found": found / n if n else 0.0,
                            "conf": float(np.mean(confs)) if confs else 0.0,
                            "low": float(np.mean(low)) if low else 0.0}
@@ -118,6 +121,12 @@ def default_models():
         elif stem != "yolov8n-pose":
             out.append(stem + ".pt")
     return out
+
+
+def lab_models():
+    """LAB_1224_V1: for the clips, bigger models too: small ones lose people who are lying down, the moment that
+    matters here. Today's model as an engine is left out: the same accuracy, already measured for speed."""
+    return [m for m in default_models() if not m.endswith("yolov8n-pose.engine")] + ["yolo11m-pose.pt", "yolo26m-pose.pt"]
 
 
 def arg(flag, default=None):
@@ -164,12 +173,15 @@ def main():
         sys.exit(0 if speed(sys.argv[1:] or default_models()) else 1)
     tracker = arg("--tracker")
     imgsz = arg("--imgsz")
+    only = arg("--only")                            # day or night
     if imgsz:
         imgsz = [int(x) for x in imgsz.split(",")] if "," in imgsz else int(imgsz)
     from ultralytics import YOLO                    # first: fall_eval stubs ultralytics if it is missing
     import fall_eval                                # VIGIL's own fall detector, replayed offline
-    models = sys.argv[1:] or default_models()
+    models = sys.argv[1:] or lab_models()
     clips = sorted(glob.glob(os.path.join(BASE, "fall_probes", "videos", "*.mp4")))
+    if only:
+        clips = [c for c in clips if ("_night" in c) == (only == "night")]
     if not clips:
         sys.exit("No clips yet. Run: python3 ~/VIGIL/tests/fall_lab.py --video")
     if not tracker:
@@ -188,7 +200,7 @@ def main():
                   "tools/export_engines.sh on this Jetson.\n" % (m, e))
             continue
         st = {"caught": 0, "falls": 0, "quiet": 0, "ordinary": 0, "ms": [], "found": [], "conf": [], "low": [],
-              "extra_tracks": 0, "single": 0, "night_caught": 0, "night_falls": 0}
+              "extra_tracks": 0, "found_falls": [], "single": 0, "night_caught": 0, "night_falls": 0}
         print("== %s" % m)
         for c in clips:
             name = os.path.basename(c)
@@ -200,14 +212,10 @@ def main():
             if "two_people" not in name:            # one person in the clip: more than one track is an ID switch
                 st["single"] += 1
                 st["extra_tracks"] += max(0, len(real) - 1)
-            alerted = False
-            for frames in real:
-                if shape is None:
-                    continue
-                fall_at, floor_at = fall_eval.run(frames, shape, zones)
-                if fall_at is not None or (is_fall and floor_at is not None):
-                    alerted = True
-                    break
+            alerted = shape is not None and bool(fall_eval.run_room(tracks, shape, zones, *cs["span"],
+                                                                    one_person="two_people" not in name))
+            if is_fall:
+                st["found_falls"].append(cs["found"])
             if is_fall:
                 st["falls"] += 1; st["caught"] += alerted
                 if night:
@@ -221,12 +229,13 @@ def main():
         summary[m] = st
     if not summary:
         sys.exit("No model could be loaded.")
-    print("\n%-28s %-8s %-9s %-7s %-7s %-7s %-6s %-6s %s" % ("model", "falls", "ordinary", "p50 ms", "p95 ms", "found",
+    print("\n%-28s %-8s %-9s %-7s %-7s %-7s %-11s %-6s %-6s %s" % ("model", "falls", "ordinary", "p50 ms", "p95 ms", "found", "seen falling",
                                                             "conf", "legs", "extra tracks"))
     for m, x in summary.items():
-        print("%-28s %-8s %-9s %-7.1f %-7.1f %-7s %-6.2f %-6.2f %d in %d one-person clips%s" % (
+        print("%-28s %-8s %-9s %-7.1f %-7.1f %-7s %-11s %-6.2f %-6.2f %d in %d one-person clips%s" % (
             os.path.basename(m)[:28], "%d/%d" % (x["caught"], x["falls"]), "%d/%d" % (x["quiet"], x["ordinary"]),
-            x["p50"], x["p95"], "%.0f%%" % (np.mean(x["found"]) * 100), np.mean(x["conf"]), np.mean(x["low"]),
+            x["p50"], x["p95"], "%.0f%%" % (np.mean(x["found"]) * 100),
+            "%.0f%%" % (np.mean(x["found_falls"] or [0]) * 100), np.mean(x["conf"]), np.mean(x["low"]),
             x["extra_tracks"], x["single"],
             "  night falls %d/%d" % (x["night_caught"], x["night_falls"]) if x["night_falls"] else ""))
     names = list(summary)
@@ -242,7 +251,7 @@ def main():
         print("\nToo little to decide on: %d fall clips, %d caught by today's model. No model is recommended."
               % (base["falls"], base["caught"]))
     elif ok_models:
-        best = max(ok_models, key=lambda m: (summary[m]["caught"], summary[m]["quiet"], np.mean(summary[m]["low"]), -summary[m]["p95"]))
+        best = max(ok_models, key=lambda m: (summary[m]["caught"], summary[m]["quiet"], round(float(np.mean(summary[m]["found_falls"] or [0])), 2), np.mean(summary[m]["low"]), -summary[m]["p95"]))
         print("\nBest candidate: %s. Send this table. Do not switch the camera service yourself: it runs an older\n"
               "ultralytics, which has to be updated and tested together with the new model." % os.path.basename(best))
 

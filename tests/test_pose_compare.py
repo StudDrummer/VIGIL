@@ -38,6 +38,29 @@ for stem in ("yolov8n-pose", "yolo26s-pose"):
 m = pc.default_models()
 check("engines are used when exported", m == ["yolov8n-pose.pt", os.path.join(TMP, "yolov8n-pose.engine"), "yolo26n-pose.pt",
                                              os.path.join(TMP, "yolo26s-pose.engine")], m)
+check("the lab also tries models big enough to see someone lying down",
+      pc.lab_models() == ["yolov8n-pose.pt", "yolo26n-pose.pt", os.path.join(TMP, "yolo26s-pose.engine"), "yolo11m-pose.pt", "yolo26m-pose.pt"],
+      pc.lab_models())
+
+# LAB_1224_V1: clips are scored by the whole alert path, across tracker ids and with falls that end out of view
+import fall_eval  # noqa: E402
+import fall_sim  # noqa: E402
+
+
+def clip(steps, cut=None, ids=1):
+    fr, tracks = fall_sim.sequence(steps, fps=6.0), {}
+    for t, k in fr:
+        if cut is None or t < cut:
+            tracks.setdefault(int(t // (fr[-1][0] / ids + 1e-6)), []).append((5000.0 + t, k))
+    return fall_eval.run_room(tracks, fall_sim.SHAPE, [], 5000.0, 5000.0 + fr[-1][0])
+
+
+FALL = [("stand", 3), ("lie", 0.8), ("lie", 14)]
+check("a fall is one alert", len(clip(FALL)) == 1, clip(FALL))
+check("a fall is one alert when the tracker changes its id", len(clip(FALL, ids=5)) == 1, clip(FALL, ids=5))
+check("a fall the model stops seeing still counts", len(clip(FALL, cut=4.6)) == 1, clip(FALL, cut=4.6))
+check("standing about is no alert", clip([("stand", 4)] * 4) == [], clip([("stand", 4)] * 4))
+check("the camera code's own clock is put back", fall_eval.am.time.time() > 1.6e9)
 sys.argv = ["x", "--tracker", "t.yaml", "a.pt"]
 check("options are read and removed", pc.arg("--tracker") == "t.yaml" and sys.argv == ["x", "a.pt"], sys.argv)
 print("%d failed" % fails)

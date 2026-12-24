@@ -3,6 +3,23 @@
 Scope: pose, fall detection, tracking, identity, gait, Jetson/cloud efficiency, low light and privacy.
 Researched 2026-12-21. Every number has a source in section (e). Anything marked **[unverified]** could not be confirmed from a primary source, and anything marked **[estimate]** is my own arithmetic.
 
+## Update 2026-12-24, after the day lab (LAB_1224_V1)
+
+- **COCO accuracy does not predict seeing someone on the floor.** A small independent test (3 images, one lying person,
+  indicative only) gave confidence 0.40 for yolo26n-pose, 0.61 for yolo26m, 0.89 for yolo11m. Another builder reports lying
+  people found about 90% of the time with yolo11m-pose against about 47% with the nano. So the lab now also tries yolo11m-pose and yolo26m-pose, and
+  prints "seen falling": how much of each fall clip the person was found in. No switch before that table.
+- **RF-DETR Keypoint (preview)**: 71.8 keypoint AP, 9.7 ms on a T4, Apache-2.0 (solves the AGPL question). Not yet: 126 M
+  parameters by one Roboflow page and 40.7 M by its repository, no Orin Nano figure published, and "preview" means its
+  output may change. Look again when it leaves preview.
+- **Lying or sitting down fast on purpose** is the known limit of any camera-only method: 2025-26 studies name it as the
+  main source of their false alarms, and the ones that fix it add a floor pressure sensor. VIGIL keeps alerting.
+- Real falls are harder than acted ones: 13 published detectors averaged 57% sensitivity on real falls of older adults.
+  Lab scores are not real-world accuracy and must never be presented as such.
+- Sources: dev.to/davidtimana (10 pose models); github.com/turko-dev/fall-detection; roboflow.com/blog/best-keypoint-detection-models;
+  github.com/roboflow/rf-detr; preprints.org/manuscript/202609.0193; mdpi.com/1424-8220/26/21/6825;
+  nature.com/articles/s41598-026-62060-x (Bagala et al.).
+
 ## What VIGIL runs today (confirmed by reading the code)
 
 | Part | What the code actually does | File |

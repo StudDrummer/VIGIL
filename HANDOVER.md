@@ -50,6 +50,10 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   on hands and knees waits 20 s instead of 3 s (still alerts); clothing no longer names someone against their face.
 - Still alerts on purpose: lying down on the floor, and dropping quickly to the floor and staying sitting 15 s.
 - Not yet on the Jetson or on stable. The night lab checks these fixes live.
+- Stress test (about 4,500 made-up situations: camera drop-outs, changing ids, missing points, 3-12 fps, two people): nothing
+  worse than before, drop-outs 332 of 360 falls against 321. Old weak spot, unchanged: a slow slide off a chair that ends
+  sitting is missed about half the time.
+- pose_compare now scores clips through the whole alert path, tries yolo11m-pose and yolo26m-pose, and prints "seen falling".
 
 ### 2026-12-24: the short lab
 - The "alerts cleared" message behind the tab bar was reported again from a phone still on a build before 27 (the screenshot

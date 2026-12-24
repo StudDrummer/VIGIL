@@ -12,6 +12,7 @@ Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 then `python3 ~/VIGIL/tests/fall_lab.py --quick --night` once it is dark (about 15 minutes). Hands-free: one beep starts a
 trial, two beeps end it. It replaces steps 2, 3, 5 and 7 below for one person: the same trials with clips, who VIGIL says
 is in view during every trial, a second try of anything it got wrong, and the model comparison by itself afterwards.
+The comparison alone, on clips already recorded: `python3 ~/VIGIL/tests/fall_lab.py --compare` (add `--night`).
 Send `~/vigil_fall_lab.tar.gz`. Still needs a second person: step 4, and telling two people apart.
 
 ## Part A: nobody in front of the camera (PRELAB_V1)

@@ -443,15 +443,15 @@ def drop_half_clip(path, results):
                 os.remove(f)
 
 
-def compare_after():
+def compare_after(part="day"):
     """The model comparison needs nobody: it runs by itself on the clips just saved."""
     py = os.path.expanduser("~/vigil-models/bin/python3")
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "pose_compare.py")
-    out = os.path.join(PROBES, "pose_compare.txt")
-    print("\nYou are done with the camera. Now comparing the models on your clips; leave this running (up to an hour).\n")
+    out = os.path.join(PROBES, "pose_compare_%s.txt" % part)
+    print("\nYou are done with the camera. Now comparing the models on your clips; leave this running (up to two hours).\n")
     with open(out, "w") as f:
         try:
-            p = subprocess.Popen([py if os.path.exists(py) else "python3", tool], cwd=BASE, stdout=subprocess.PIPE,
+            p = subprocess.Popen([py if os.path.exists(py) else "python3", tool, "--only", part], cwd=BASE, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
         except OSError as e:
             print("The comparison could not start: %s" % e)
@@ -616,6 +616,13 @@ def main():
         i = sys.argv.index("--soak")
         soak(int(sys.argv[i + 1]) if i + 1 < len(sys.argv) and sys.argv[i + 1].isdigit() else 120)
         return
+    if "--compare" in sys.argv:                        # the model comparison again, on clips already recorded
+        part = "night" if "--night" in sys.argv else "day"
+        compare_after(part)
+        name = "lab_results_quick%s.json" % ("_night" if part == "night" else "")
+        path = os.path.join(PROBES, name)
+        pack(json.load(open(path)) if os.path.exists(path) else [], name)
+        return
     global TRIALS
     night, fast = "--night" in sys.argv, "--quick" in sys.argv
     if fast and night:
@@ -668,7 +675,7 @@ def main():
         score_line(results)
         pack(results, name)                                # packed before the comparison too: nothing waits on it
         if clip:
-            compare_after()
+            compare_after("night" if night else "day")
             pack(results, name)
         return
     # LAB_RESUME_V1: results are saved after every trial; a dropped connection loses nothing

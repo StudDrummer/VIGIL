@@ -45,6 +45,47 @@ def run(frames, shape, zones, cls=None):
     return fall_at, floor_at
 
 
+def run_room(tracks, shape, zones, t_start, t_end, one_person=True):
+    """LAB_1224_V1: one clip through the whole alert path the camera service uses (one detector that follows the
+    person across tracker ids, one alert per fall, falls that end out of view). Returns the alert times, from t_start."""
+    clock, alerts = [0.0], []
+
+    class Client:
+        def alert_fall(self, *a, **k):
+            alerts.append(clock[0] - 1e6)
+
+        def _post(self, *a, **k):
+            pass
+    keep = am.time, am.FallDetector._load_zones, am.FallDetector._in_zone
+    box = [(z["x1"], z["y1"], z["x2"], z["y2"]) for z in zones]
+
+    def in_zone(self, pts, frame_shape):                  # never re-read this computer's own areas
+        self._zchk, self._zones = 1e18, box
+        return keep[2](self, pts, frame_shape)
+    am.time = types.SimpleNamespace(time=lambda: clock[0], sleep=lambda s: None, monotonic=lambda: clock[0])
+    am.FallDetector._load_zones, am.FallDetector._in_zone = staticmethod(lambda: box), in_zone
+    am._FALL_BY_TID.clear(); am._TID_SEEN.clear(); am._REPLAY_BY_TID.clear()
+    am._FALL_EPISODES[:], am._FALL_SOLO[:], am._FALL_LAST_ALERT[0] = [], [None, 0.0], 0.0
+    try:
+        at = {}
+        for tid, frames in tracks.items():
+            for t, kp in frames:
+                at.setdefault(round(t - t_start, 3), []).append((tid, kp))
+        for x in range(int((t_end - t_start) * 5) + 1):    # moments with nobody in view count too
+            at.setdefault(round(x / 5.0 + 0.0007, 4), [])
+        for t in sorted(at):
+            clock[0] = 1e6 + t
+            am._fall_lost_tick(clock[0], shape, Client())
+            seen = sorted(at[t], key=lambda e: -float(np.ptp(e[1][:, 1])))
+            if seen:
+                am.select_all_persons_tracked._n_real = 1 if one_person else len(seen)
+                am._fall_per_person([k for _i, k in seen], [i for i, _k in seen], shape, Client())
+    finally:
+        am.time, am.FallDetector._load_zones = keep[0], staticmethod(keep[1])
+        am.FallDetector._in_zone = keep[2]
+    return alerts
+
+
 def synthetic(cls=None, quiet=False):
     rows, ok = [], 0
     for fps in (5.0, 2.0):
