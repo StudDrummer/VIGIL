@@ -247,3 +247,21 @@ it('shows a bathroom sensor, says when it is offline, and lets it be removed', a
   ax.delete = old; delete (SITES[0] as any).sensors; mockAlerts.push(...keep);
   await act(async () => tree.unmount());
 });
+
+it('the "alerts cleared" message sits above the tabs and goes away by itself', async () => {   // TOAST_ABOVE_BAR_V1
+  const falls = mockAlerts.splice(0, 1);          // a fall would ask first
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(6000);
+  await press(tree, 'Alerts');
+  await press(tree, 'Clear all');
+  expect(text(tree.toJSON())).toContain('1 alert cleared');
+  const {StyleSheet} = require('react-native');
+  const live = tree.root.findAll((n: any) => n.props.accessibilityLiveRegion === 'polite')[0];
+  let box = live; while (box && StyleSheet.flatten(box.props.style)?.position !== 'absolute') box = box.parent;
+  expect(StyleSheet.flatten(box.props.style).bottom).toBeGreaterThanOrEqual(117);   // the tab bar is 117 pt tall on the test iPhone
+  await run(8000);
+  expect(text(tree.toJSON())).not.toContain('alert cleared');
+  await act(async () => tree.unmount());
+  mockAlerts.unshift(...falls);
+});

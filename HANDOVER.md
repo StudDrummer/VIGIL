@@ -42,6 +42,8 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
 ### 2026-12-24: the short lab
+- The "alerts cleared" message behind the tab bar was reported again from a phone still on a build before 27 (the screenshot
+  measures the old 96 pt position). TOAST_ABOVE_BAR_V1 now has a test for its position and for going away by itself.
 - QUICK_LAB_V1 (tests/fall_lab.py --quick, docs/LABS.md): one person alone, hands-free, about 20 min by day and 10 in the
   dark. Rehearsed with stand-ins only (tests/test_lab_rehearsal.py), not yet on the Jetson. No pipeline code changed.
   Left for a day with a second person: two-people trials and telling family members apart.
