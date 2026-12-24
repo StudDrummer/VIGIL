@@ -10,6 +10,8 @@ It never makes an image. The camera software keeps running beside it and is not 
 | TX | 10 | radar talks, Pi listens (GPIO15) |
 | RX | 8 | Pi talks, radar listens (GPIO14) |
 
+![Four wires between the radar and the Pi](wiring.png)
+
 IO1 and IO2 stay empty: the same information arrives over TX. Always unplug the box before touching a wire.
 
 ## Files
