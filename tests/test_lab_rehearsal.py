@@ -144,6 +144,99 @@ def test_recognition_lab():
     assert [t["score"]["right"] for t in r["trials"]] == [1.0, 1.0]
 
 
+def test_quick_alone():
+    """QUICK_LAB_V1: hands-free; short rests only where nothing can be hidden; a miss is repeated once."""
+    I.time = Clock
+    I.sample = lambda m: ([m["a"]], 0)
+    L.TRIALS = list(DAY)
+    World.falls.clear()
+    real_trial, starts = L.one_trial, []
+
+    def trial(i, label, is_fall, secs, clip, stamp, tick=None):
+        World.trial = (label, is_fall and label != "fall_sideways")      # the camera misses this one once
+        starts.append((label, World.now, secs))
+        return real_trial(i, label, is_fall, secs, clip, stamp, tick)
+    L.one_trial = trial
+    builtins.input = lambda q="": "Rushil" if "take part" in q else ""
+    sys.argv, began = ["fall_lab.py", "--quick"], World.now
+    L.main()
+    r = saved("lab_results_quick.json")
+    assert [x["label"] for x in r] == [t[0] for t in DAY] + ["fall_sideways_again"], [x["label"] for x in r]
+    assert [x["label"] for x in r if not x["right"]] == ["fall_sideways"]
+    assert all(x["who"]["right"] == 1.0 for x in r)
+    for (l, t0, _s), x, (_l2, t1, _s2) in zip(starts, r, starts[1:]):
+        if x["alerted"]:
+            assert t1 - (t0 + x["first_alert_s"]) >= 30, "the next trial could be hidden after " + l
+    assert (World.now - began) / 60 < 23, (World.now - began) / 60
+    assert World.quiet_broken == 0 and not os.path.exists(L.LAB_FLAG)
+    # stopped half way at night: the same command carries on, and only the 9 dark trials run
+    L.TRIALS, n = list(DAY), {"n": 0}
+
+    def stop(*a, **k):
+        n["n"] += 1
+        if n["n"] == 4:
+            raise KeyboardInterrupt
+        return trial(*a, **k)
+    L.one_trial = stop
+    sys.argv = ["fall_lab.py", "--quick", "--night"]
+    L.main()
+    assert len(saved("lab_results_quick_night.json")) == 3
+    L.TRIALS, L.one_trial, began = list(DAY), trial, World.now
+    L.main()
+    r = saved("lab_results_quick_night.json")
+    assert len({x["label"] for x in r}) == 9 and all("_night" in x["label"] for x in r), [x["label"] for x in r]
+    assert len({x["probe"] for x in r}) == len(r)
+    L.one_trial = real_trial
+
+
+def test_quick_late_false_alarm_counts():
+    """An alert that arrives in the rest belongs to the trial before it, and the rest becomes long again."""
+    L.TRIALS = list(DAY[:2])
+    real_trial, starts = L.one_trial, []
+
+    def trial(i, label, is_fall, secs, clip, stamp, tick=None):
+        World.trial = (label, False)
+        starts.append(World.now)
+        out = real_trial(i, label, is_fall, secs, clip, stamp, tick)
+        if label == "walk":
+            World.due.append(World.now + 3)
+        return out
+    L.one_trial = trial
+    sys.argv = ["fall_lab.py", "--quick"]
+    L.main()
+    L.one_trial = real_trial
+    r = saved("lab_results_quick.json")
+    assert r[0]["late"] and not r[0]["right"] and [x["label"] for x in r][-1] == "walk_again", r
+    assert starts[1] - starts[0] > 20 + 30
+
+
+def test_quick_repeat_key():
+    """r during the rest throws the spoiled take away and does that trial again."""
+    L.TRIALS, keys = list(DAY[:2]), iter(["r"])
+    real_typed, count = L.typed, {"n": 0}
+
+    def typed(w):
+        Clock.sleep(w)
+        count["n"] += 1
+        return next(keys, None) if count["n"] == 15 else None
+    L.typed = typed
+    World.trial = ("walk", False)
+    L.main()
+    L.typed = real_typed
+    r = saved("lab_results_quick.json")
+    assert [x["label"] for x in r] == ["walk", "sit_chair_fast"], r
+
+
+def test_half_clip_is_dropped():
+    v = os.path.join(HOME, "videos")
+    os.makedirs(v, exist_ok=True)
+    for n in ("x_01_walk", "x_02_fall_forward"):
+        for e in (".mp4", ".mp4.json"):
+            open(os.path.join(v, n + e), "w").close()
+        L.drop_half_clip(os.path.join(v, n + ".mp4"), [{"probe": "x_01_walk"}])
+    assert sorted(os.listdir(v)) == ["x_01_walk.mp4", "x_01_walk.mp4.json"], os.listdir(v)
+
+
 if __name__ == "__main__":
     bad = 0
     for k, f in list(globals().items()):

@@ -41,6 +41,11 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   camera was offline; now it names the room.
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
+### 2026-12-24: the short lab
+- QUICK_LAB_V1 (tests/fall_lab.py --quick, docs/LABS.md): one person alone, hands-free, about 20 min by day and 10 in the
+  dark. Rehearsed with stand-ins only (tests/test_lab_rehearsal.py), not yet on the Jetson. No pipeline code changed.
+  Left for a day with a second person: two-people trials and telling family members apart.
+
 ### Night of 2026-12-22: labs rehearsed
 - LAB_REHEARSAL_V1 (tests/test_lab_rehearsal.py) runs both labs start to finish with stand-ins. It found:
   LONG_TRIAL_V1 (the 75 s trial's recording missed its own fall: the camera remembers 40 s), KEEP_RUNS_V1 (a second

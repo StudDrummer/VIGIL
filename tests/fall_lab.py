@@ -22,6 +22,11 @@ everything recorded so far is kept and packed.
     python3 ~/VIGIL/tests/fall_lab.py --soak 120   (2 hours of ordinary life: false alerts per hour,
                                                     Jetson temperature and slow-downs; nobody falls)
 
+    python3 ~/VIGIL/tests/fall_lab.py --quick          (QUICK_LAB_V1) alone and hands-free, about 20 minutes: beeps
+                                                    say when to start and stop, names are checked during the
+                                                    same trials, wrong ones are repeated once, models compared after
+    python3 ~/VIGIL/tests/fall_lab.py --quick --night  the 9 that matter in the dark, about 10 minutes
+
 --video also saves a short video clip of each trial in fall_probes/videos/ (MODEL_CHECK_V1), so a
 different pose model can be compared on exactly these trials with tools/pose_compare.py. The
 clips stay on the Jetson: they are never packed into the file you send. Delete them with
@@ -74,6 +79,12 @@ TRIALS = [
 ]
 TWO_PEOPLE = ("fall_two_people", True, "Two people in the room: one walks around, the other falls from KNEELING onto "
               "the mattress and stays still 20 s.", 30)
+
+
+# QUICK_LAB_V1: in the dark only what night vision can change: names, sitting low, and the harder falls
+QUICK_NIGHT = ("walk", "lie_bed", "couch_slouch_fidget", "sit_floor_on_purpose", "fall_sideways", "fall_toward_camera",
+               "fall_slump_chair_to_floor", "fall_slow_collapse", "fall_behind_furniture")
+QUICK_REST_S = 12    # enough to read the next step; the full GAP_S only when an alert or a fall came before
 
 
 def log_size():
@@ -245,14 +256,206 @@ def countdown(s, msg, each=None):
     print("\r    %s done.   " % msg)
 
 
-def perform(name, secs):
+def perform(name, secs, tick=None):
     """The trial itself. LONG_TRIAL_V1: the camera remembers the last 40 s, so a longer trial is also saved
     every 34 s on the way; before, a fall at the start of the 75 s trial was missing from its own recording."""
     def save(done):
         if done % 34 == 0 and secs - done > 2:
             with open(FLAG, "w") as f:
                 f.write("%s_part%d" % (name, done // 34))
+        if tick:
+            tick(done)
     countdown(secs, "go", save)                  # one countdown to the end: "done" is shown only when it is over
+
+
+def beep(n=1):
+    sys.stdout.write("\a")
+    for _ in range(n - 1):
+        time.sleep(0.4)
+        sys.stdout.write("\a")
+    sys.stdout.flush()
+
+
+def one_trial(i, label, is_fall, secs, clip, stamp, tick=None):
+    """One trial: do it, save the recording, and read what VIGIL decided."""
+    lab_flag(True)
+    path, off = log_size()
+    t0, last_id = time.time(), db_max()
+    name = "%s_%02d_%s" % (stamp, i, label)
+    if clip:
+        clip.start(os.path.join(PROBES, "videos", name + ".mp4"))
+    countdown(3, "get ready")
+    if tick:
+        beep()
+    perform(name, secs, tick)
+    if tick:
+        beep(2)
+    if clip:
+        clip.stop()
+    with open(FLAG, "w") as f:
+        f.write(name)
+    time.sleep(2.5)                        # the camera saves the recording within 1 s
+    hits = falls_since(path, off, t0, last_id)
+    ok = bool(hits) == is_fall
+    first, dups, floor = alert_timing(db_fall_rows(last_id), t0) if last_id is not None else (None, 0, False)
+    if label.startswith("fall_stay_down") and (dups or (first is not None and floor)):
+        ok = False                             # FALL_EPISODE_V1: one stay on the floor is one alert
+    r = {"label": label, "is_fall": is_fall, "alerted": bool(hits), "log": hits, "probe": name,
+         "first_alert_s": first, "duplicates": dups, "floor_alert": floor, "right": ok, "last_id": last_id}
+    print("    %s  VIGIL %s%s%s%s" % ("RIGHT" if ok else "WRONG", "raised a fall alert" if hits else "stayed quiet",
+                                  " after %.0f s" % first if first is not None else "",
+                                  ", %d duplicate(s)" % dups if dups else "",
+                                  " (on-the-floor alert)" if floor else ""))
+    return r
+
+
+def typed(wait):
+    """What was typed during the last `wait` seconds, or None."""
+    import select
+    t0 = time.time()
+    if not sys.stdin.isatty():
+        time.sleep(wait)
+        return None
+    ready = select.select([sys.stdin], [], [], wait)[0]
+    if not ready:
+        return None
+    line = sys.stdin.readline().strip().lower()
+    time.sleep(max(0, wait - (time.time() - t0)))
+    return line
+
+
+def rest(secs, last_id):
+    """Counts down to the next trial. Enter pauses, r repeats the last one. An alert that arrives late makes the
+    rest long again, so the detector's 30 s wait never hides the next trial. Returns "r" or None."""
+    left, longer = secs, secs >= GAP_S
+    while left > 0:
+        sys.stdout.write("\r    starts in %2d s   (Enter = pause, r = repeat the last one)  " % left)
+        sys.stdout.flush()
+        key = typed(1)
+        left -= 1
+        if key == "r":
+            return "r"
+        if key is not None:
+            input("\n    Paused. Press Enter to go on...")
+            left = max(left, 5)
+        if not longer and last_id is not None and db_fall_rows(last_id):
+            left, longer = GAP_S, True
+    print()
+    return None
+
+
+def quick(trials, night, clip, who):
+    """QUICK_LAB_V1: every trial without touching the keyboard, for one person alone in the house. The rest is
+    only as long as it has to be, and who VIGIL says is in view is noted during every trial."""
+    import identity_lab as ident
+    idmap = ident.names()
+    saved = os.path.join(PROBES, "lab_results_quick%s.json" % ("_night" if night else ""))
+    results = []
+    if os.path.exists(saved):
+        try:
+            prev = json.load(open(saved))
+        except ValueError:
+            prev = []
+        if prev and not prev[-1].get("finished") and input("Carry on after trial %d? (Y/n) " % len(prev)).lower() != "n":
+            results = prev
+        else:
+            os.replace(saved, "%s_%s.json" % (saved[:-5], time.strftime("%m%d_%H%M%S")))
+    had = {r["label"] for r in results}
+    todo = [t for t in trials if t[0] not in had]
+    again = not todo
+    stamp, n, last = time.strftime("%m%d%H%M"), len(results), results[-1] if results else None
+
+    def late(r):
+        """An alert that came after the trial's own window still belongs to that trial."""
+        rows = db_fall_rows(r["last_id"]) if r.get("last_id") is not None else []
+        if rows and not r["alerted"]:
+            r.update(alerted=True, late=True, right=r["is_fall"], log=["late alert #%s" % rows[0][0]])
+            print("    (a late alert came for %s: %s)" % (r["label"], "RIGHT" if r["right"] else "WRONG"))
+
+    beep()
+    while True:
+        if not todo and not again:                         # a wrong result once more: a fluke or a real problem?
+            again = True
+            if last:
+                rest(QUICK_REST_S, last.get("last_id"))
+                late(last)
+            wrong = {r["label"] for r in results if not r["right"]}
+            todo = [(l + "_again", f, h, s_) for l, f, h, s_ in trials if l in wrong]
+            if todo:
+                print("\n%d to repeat once, to tell a fluke from a real problem." % len(todo))
+        if not todo:
+            break
+        label, is_fall, how, secs = todo[0]
+        print("\n[%d, %d left] %s%s" % (n + 1, len(todo), "FALL: " if is_fall else "", how))
+        key = rest(GAP_S if last and (last["is_fall"] or last["alerted"]) else QUICK_REST_S, last and last.get("last_id"))
+        if key == "r" and last:
+            t = [x for x in trials if x[0] == last["label"].replace("_again", "")][0]
+            todo.insert(0, (last["label"],) + t[1:])
+            results.pop()
+            for f in ("%s.json", "videos/%s.mp4", "videos/%s.mp4.json"):    # the spoiled take must not be scored
+                f = os.path.join(PROBES, f % last["probe"])
+                if os.path.exists(f):
+                    os.remove(f)
+            last = dict(last, is_fall=True)                # the long rest: it may have raised an alert
+            print("    Repeating %s." % last["label"])
+            last_id, last = last["last_id"], None
+            rest(GAP_S, last_id)
+            n -= 1
+            json.dump(results, open(saved, "w"), indent=1)
+            continue
+        if last:
+            late(last)
+        seen = []
+
+        def tick(done):
+            s_ = ident.sample(idmap)
+            if s_ is not None:
+                seen.append((done, "trial", s_[0], s_[1]))
+        n += 1
+        last = one_trial(n, label, is_fall, secs, clip, stamp, tick)
+        there = [x for x in seen if x[2] or x[3]]
+        last["who"] = dict(ident.score(there, who, []), person=who, seen=len(there), checks=len(seen)) if there else \
+            {"person": who, "seen": 0, "checks": len(seen)}
+        results.append(last)
+        todo.pop(0)
+        json.dump(results, open(saved, "w"), indent=1)
+    if last:
+        late(last)
+        last["finished"] = True
+    json.dump(results, open(saved, "w"), indent=1)
+    named = [r["who"] for r in results if r.get("who", {}).get("seen")]
+    tot = sum(w["seen"] for w in named)
+    if tot:
+        print("\nYour name: right %d%%, someone else's name %d%%, no name %d%% of the time you were seen" % tuple(
+            round(100 * sum(w[k] * w["seen"] for w in named) / tot) for k in ("right", "wrong", "unsure")))
+    return results, os.path.basename(saved)
+
+
+def drop_half_clip(path, results):
+    """A trial stopped half way is done again later: its half clip must not count in the model comparison."""
+    if path and os.path.basename(path)[:-4] not in {r["probe"] for r in results}:
+        for f in (path, path + ".json"):
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def compare_after():
+    """The model comparison needs nobody: it runs by itself on the clips just saved."""
+    py = os.path.expanduser("~/vigil-models/bin/python3")
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "pose_compare.py")
+    out = os.path.join(PROBES, "pose_compare.txt")
+    print("\nYou are done with the camera. Now comparing the models on your clips; leave this running (up to an hour).\n")
+    with open(out, "w") as f:
+        try:
+            p = subprocess.Popen([py if os.path.exists(py) else "python3", tool], cwd=BASE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True)
+        except OSError as e:
+            print("The comparison could not start: %s" % e)
+            return
+        for line in p.stdout:
+            sys.stdout.write(line)
+            f.write(line)
+        p.wait()
 
 
 def pack(results, name="lab_results.json"):
@@ -392,6 +595,16 @@ def soak(minutes):
     pack(json.load(open(day)) if os.path.exists(day) else [])
 
 
+def score_line(results):
+    f_ = [r for r in results if r["is_fall"]]; a_ = [r for r in results if not r["is_fall"]]
+    print("\nFalls caught %d/%d   ordinary activity left alone %d/%d" % (
+        sum(r["alerted"] for r in f_), len(f_), sum(not r["alerted"] for r in a_), len(a_)))
+    ft = [r["first_alert_s"] for r in f_ if r.get("first_alert_s") is not None]
+    if ft:
+        print("Time to first alert: median %.0f s, slowest %.0f s.  Duplicate alerts: %d" % (
+            sorted(ft)[len(ft) // 2], max(ft), sum(r.get("duplicates", 0) for r in results)))
+
+
 def main():
     if "--check" in sys.argv:
         sys.exit(0 if preflight() else 1)
@@ -400,7 +613,12 @@ def main():
         soak(int(sys.argv[i + 1]) if i + 1 < len(sys.argv) and sys.argv[i + 1].isdigit() else 120)
         return
     global TRIALS
-    night = "--night" in sys.argv
+    night, fast = "--night" in sys.argv, "--quick" in sys.argv
+    if fast and night:
+        TRIALS = [t for t in TRIALS if t[0] in QUICK_NIGHT]
+    if fast:
+        TRIALS = [(l, f, "Start OUT of the camera's view, walk in at the beep, then walk back and forth." if l == "walk" else h, s_)
+                  for l, f, h, s_ in TRIALS]
     if "--two-people" in sys.argv:
         TRIALS = TRIALS + [TWO_PEOPLE]
     if night:                                          # every label gets _night so the scores stay apart
@@ -412,7 +630,7 @@ def main():
     print(__doc__)
     print("Lab mode is ON while this runs: falls are recorded as lab tests, nobody's phone rings.\n")
     clip = None
-    if "--video" in sys.argv:
+    if "--video" in sys.argv or fast:
         url = camera_url()
         clip = Clip(url) if url else None
         if clip is None or not clip.ok:
@@ -421,6 +639,34 @@ def main():
         else:
             os.makedirs(os.path.join(PROBES, "videos"), exist_ok=True)
             print("Saving a video clip of each trial in fall_probes/videos/ (kept on the Jetson).\n")
+    if fast:
+        import atexit
+        import identity_lab as ident
+        atexit.register(lab_flag, False)
+        people = ident.names()
+        who = ident.ask_who(people)[0] if people else ""
+        print("\nOne beep = start, two beeps = stop. Turn the laptop's sound up. Keep the camera's view to yourself.")
+        input("Press Enter when the mattress is down and a chair is beside it. The first trial starts 12 s later...")
+        name = "lab_results_quick%s.json" % ("_night" if night else "")
+        try:
+            results, name = quick(TRIALS, night, clip, who)
+        except KeyboardInterrupt:
+            print("\nStopped. The same command carries on from here.")
+            lab_flag(False)
+            done = os.path.join(PROBES, name)
+            results = json.load(open(done)) if os.path.exists(done) else []
+            if clip:
+                clip.stop()
+                drop_half_clip(getattr(clip, "path", None), results)
+            pack(results, name)
+            return
+        lab_flag(False)
+        score_line(results)
+        pack(results, name)                                # packed before the comparison too: nothing waits on it
+        if clip:
+            compare_after()
+            pack(results, name)
+        return
     # LAB_RESUME_V1: results are saved after every trial; a dropped connection loses nothing
     saved = os.path.join(PROBES, "lab_results_night.json" if night else "lab_results.json")
     results, start = [], 1
@@ -442,30 +688,7 @@ def main():
                 continue
             print("\n[%d/%d] %s%s" % (i, len(TRIALS), "FALL: " if is_fall else "", how))
             input("    Press Enter, then start within 3 seconds...")
-            lab_flag(True)
-            path, off = log_size()
-            t0, last_id = time.time(), db_max()
-            name = "%s_%02d_%s" % (stamp, i, label)
-            if clip:
-                clip.start(os.path.join(PROBES, "videos", name + ".mp4"))
-            countdown(3, "get ready")
-            perform(name, secs)
-            if clip:
-                clip.stop()
-            with open(FLAG, "w") as f:
-                f.write(name)
-            time.sleep(2.5)                        # the camera saves the recording within 1 s
-            hits = falls_since(path, off, t0, last_id)
-            ok = bool(hits) == is_fall
-            first, dups, floor = alert_timing(db_fall_rows(last_id), t0) if last_id is not None else (None, 0, False)
-            if label.startswith("fall_stay_down") and (dups or (first is not None and floor)):
-                ok = False                             # FALL_EPISODE_V1: one stay on the floor is one alert
-            results.append({"label": label, "is_fall": is_fall, "alerted": bool(hits), "log": hits, "probe": name,
-                            "first_alert_s": first, "duplicates": dups, "floor_alert": floor, "right": ok})
-            print("    %s  VIGIL %s%s%s%s" % ("RIGHT" if ok else "WRONG", "raised a fall alert" if hits else "stayed quiet",
-                                          " after %.0f s" % first if first is not None else "",
-                                          ", %d duplicate(s)" % dups if dups else "",
-                                          " (on-the-floor alert)" if floor else ""))
+            results.append(one_trial(i, label, is_fall, secs, clip, stamp))
             json.dump(results, open(saved, "w"), indent=1)
             if i < len(TRIALS):
                 countdown(GAP_S, "stand up and rest")
@@ -473,13 +696,7 @@ def main():
         print("\nStopped early.")
     finally:
         lab_flag(False)
-    f_ = [r for r in results if r["is_fall"]]; a_ = [r for r in results if not r["is_fall"]]
-    print("\nFalls caught %d/%d   ordinary activity left alone %d/%d" % (
-        sum(r["alerted"] for r in f_), len(f_), sum(not r["alerted"] for r in a_), len(a_)))
-    ft = [r["first_alert_s"] for r in f_ if r.get("first_alert_s") is not None]
-    if ft:
-        print("Time to first alert: median %.0f s, slowest %.0f s.  Duplicate alerts: %d" % (
-            sorted(ft)[len(ft) // 2], max(ft), sum(r.get("duplicates", 0) for r in results)))
+    score_line(results)
     pack(results, os.path.basename(saved))
 
 
