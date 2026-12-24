@@ -1837,6 +1837,15 @@ def _v8_txt(rk, n=2):
                      for t, p, e in rk[:n])
 
 
+def _face_says_other(pid, rk):
+    """LAB_1224_V1: the face speaks against this name and clearly better for another person here."""
+    mine = next((x for x in rk if x[1] == pid), None)
+    if mine is None or rk[0][1] == pid:
+        return False
+    fm, fb = mine[2].get("face"), rk[0][2].get("face")
+    return fm is not None and fb is not None and fm <= -0.8 and fb - fm >= 1.5 and rk[0][0] - mine[0] >= 1.5
+
+
 def _v8_decide_new(tid, matched, why, used):
     """Second opinion on a track nobody has claimed yet."""
     if _V8 is None or tid is None:
@@ -1866,6 +1875,8 @@ def _v8_decide_new(tid, matched, why, used):
             return "?", why + " | V8 doubts: " + txt
         if mine <= V8_AGAINST:
             return "?", why + " | V8 against: " + txt
+        if not str(why).startswith("fingerprint strong") and _face_says_other(matched, rk):
+            return "?", why + " | the face says someone else: " + txt
         return matched, why
     if best_t >= V8_NAME and best_t - second >= V8_MARGIN and len(best_e) >= 2 and strong:
         return best_p, "V8 " + txt
@@ -1966,6 +1977,9 @@ def _v8_check(assignments, tids):
         tot, ev = sc[(t, p)]
         verified = _V8_VER.get(t) == p
         against = tot <= V8_AGAINST and (not verified or ev.get("face", 0) <= -2.5)
+        if not against and not verified and ev.get("face", 0) <= -0.8:      # LAB_1224_V1
+            others = {q for _j, _t, q in vis if q != p}
+            against = _face_says_other(p, _v8_rank(t, [q for q in named_all if q not in others]))
         if against:
             _V8_ST["against"][t] = _V8_ST["against"].get(t, 0) + 1
         else:

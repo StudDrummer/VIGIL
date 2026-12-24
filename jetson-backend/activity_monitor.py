@@ -859,6 +859,27 @@ class FallDetector:
         self.span = 0.0
         self.stand_since = None
         self.stand_last = 0.0
+        # LAB_1224_V1
+        self.born = 0.0                       # when this person started being followed without a break
+        self.last_t = 0.0                     # last frame they were seen in
+        self.down_now = False                 # clearly down, off the bed and couch, in that frame
+        self.unseen = 0.0                     # time out of sight since last upright: not part of a slow descent
+        self.soft = [0, 0]                    # since going down: frames in a held posture, all frames
+
+    # LAB_1224_V1: a posture people hold on purpose (sitting up on the floor, squatting, hands and knees) is
+    # given longer before it counts as a fall. Later, never silenced: it still alerts if it lasts.
+    SOFT_HOLD_S = 20.0
+
+    def _held_posture(self, kp, ang, aspect, H):
+        """Body still upright (sitting on the floor, squatting, kneeling), or on hands and knees with the hips up."""
+        if not H or ang is None:
+            return False
+        sh = (float(kp[5][1]) + float(kp[6][1])) / 2
+        hip = (float(kp[11][1]) + float(kp[12][1])) / 2
+        upright = ang < self.UP_TORSO_DEG and aspect < self.DOWN_ASPECT_NO_TORSO and hip - sh >= 0.10 * H
+        if min(float(kp[13][2]), float(kp[14][2])) < 0.15:
+            return upright
+        return upright or (float(kp[13][1]) + float(kp[14][1])) / 2 - hip >= 0.20 * H      # hands and knees
 
     # FALL_V5 thresholds (fractions of the person's own standing height)
     V5 = os.environ.get("VIGIL_FALL_V5", "1") == "1"   # FALL_V5B: off on cloud cameras until validated
@@ -1021,7 +1042,10 @@ class FallDetector:
             legs_up = False          # FALL_V5: tiny "standing" legs are a body lying end-on, not legs
         # FALL_EPISODE_V1: upright torso over legs that hang down = standing. Sitting, however
         # upright, does not count, so only really getting up ends a fall episode.
-        if compact and legs_up:
+        # LAB_1224_V1: leaning over a table is standing too: the hips are high above the feet.
+        _hy, _ay = self._hip_y(kp), self._ankle_y(kp)
+        leaning = bool(legs_up and _Hr and _hy is not None and _ay is not None and _ay - _hy >= 0.40 * _Hr)
+        if (compact and legs_up) or leaning:
             if self.stand_since is None:
                 self.stand_since = now
             self.stand_last = now
@@ -1029,7 +1053,7 @@ class FallDetector:
             self.stand_since = None
         if down and legs_up:
             down = False            # FALL_V43: bending over, still on their feet
-            self.last_up_t = now    # a fall is timed from the last moment on their feet
+            self.last_up_t, self.unseen = now, 0.0    # a fall is timed from the last moment on their feet
         # FALL_V5: what the torso angle cannot see
         top, bot = float(pts[:, 1].min()), float(pts[:, 1].max())
         hip_y = self._hip_y(kp)
@@ -1059,6 +1083,12 @@ class FallDetector:
         elif down:
             self.reason = "lying"
         in_zone = self._in_zone(pts, frame_shape)
+        if self.last_t and 1.0 < now - self.last_t <= 5.0:
+            self.unseen += now - self.last_t
+        self.last_t, self.down_now = now, bool(down and not in_zone)
+        if self.state == "falling":
+            self.soft[0] += self._held_posture(kp, ang, aspect, H_ref)
+            self.soft[1] += 1
         if seated_floor and not in_zone:
             if self.seat_since is None and self._fast_drop(now, H_ref):
                 self.seat_since = now
@@ -1085,7 +1115,7 @@ class FallDetector:
             self.seat_since = None               # back on their feet
             self.seat_alerted = False
         if compact:
-            self.last_up_t = now
+            self.last_up_t, self.unseen = now, 0.0
             if self.state == "falling":
                 # One upright-looking frame while down is usually lost body
                 # points, not recovery. Cancel only if it holds for a second.
@@ -1102,12 +1132,13 @@ class FallDetector:
 
         if self.state == "upright":
             if down:
-                dt = now - self.last_up_t
+                dt = now - self.last_up_t - self.unseen
                 if in_zone:
                     self.state = "resting"
                 elif dt <= self.MAX_DESCENT_S:
                     self.state = "falling"
                     self.down_since = now
+                    self.soft = [0, 0]
                 else:
                     self.state = "resting"      # lay down on purpose
                 _dbg_print("[FALL_DBG] down a=%.2f torso=%s descent=%.2fs zone=%s -> %s" % (
@@ -1123,12 +1154,18 @@ class FallDetector:
                     self.state = "resting"     # FALL_V43: ended up sitting on the bed/couch
                     _dbg_print("[FALL_DBG] ended seated in a furniture zone -> resting")
                     return False
+                if now - self.down_since < self.hold_needed():
+                    return False
                 self.state = "fallen"
                 if now - self.last_alert > FALL_COOLDOWN_SEC:
                     self.last_alert = now
                     return True
         return False
 
+
+    def hold_needed(self):
+        """Seconds down before an alert: longer while most of that time was a held posture."""
+        return self.SOFT_HOLD_S if self.soft[0] * 2 > self.soft[1] else self.HOLD_S
 
     def _fast_drop(self, now, H_ref):
         """FALL_V5: the hips fell at least SEAT_DROP of standing height, at least SEAT_RATE per second."""
@@ -1419,13 +1456,17 @@ def _replay_push_tid(tid, kp, shape):
 # server's job (after 5 minutes, then every 15), not the detector's.
 FALL_EPISODE = os.environ.get("VIGIL_FALL_EPISODE", "1") == "1"      # "0" restores the old behaviour
 FALL_REARM_STAND_S = 4.0
+FALL_REARM_ALONE_S = 10.0
 FALL_REARM_MAX_S = float(os.environ.get("VIGIL_FALL_REARM_S", "1800"))
 _FALL_EPISODES = []          # [{"t", "cx", "cy", "r"}]
 _FALL_SUPPRESSED = [0, 0.0]  # how many were held back, and when that was last logged
 
 
-def _fall_episodes_tick(now, detectors):
-    """Every frame: an episode ends when someone stands up at that spot, or after FALL_REARM_MAX_S."""
+def _fall_episodes_tick(now, detectors, alone=None):
+    """Every frame: an episode ends when someone stands up at that spot, or after FALL_REARM_MAX_S.
+    LAB_1224_V1: also when the only person in view is on their feet anywhere in the room (alone): they are
+    not on the floor. An old alert at the bed used to hold back a real fall there minutes later. Someone
+    who came into view after the alert may be a helper, so they must be alone on their feet for longer."""
     if not _FALL_EPISODES:
         return
     live = []
@@ -1435,6 +1476,9 @@ def _fall_episodes_tick(now, detectors):
         got_up = any(d is not None and d.cx is not None and d.standing_for(now) >= FALL_REARM_STAND_S
                      and (d.stand_since or 0) > ep["t"]
                      and abs(d.cx - ep["cx"]) <= ep["r"] for d in detectors)
+        if alone is not None and (alone.stand_since or 0) > ep["t"]:
+            got_up = got_up or alone.standing_for(now) >= (
+                FALL_REARM_STAND_S if alone.born <= ep["t"] else FALL_REARM_ALONE_S)
         if got_up:
             print("[FALL] someone is back on their feet where the last alert was: ready to alert again", flush=True)
         else:
@@ -1472,7 +1516,6 @@ def _fall_per_person(persons, tids, shape, client):
     """Run a fall detector for every tracked person. Returns True if an alert was sent."""
     now = time.time()
     sent = False
-    _fall_episodes_tick(now, [_FALL_SOLO[0]] + list(_FALL_BY_TID.values()))
     # FALL_V45: with one real person in view, one detector follows them even
     # when the tracker changes their id mid-fall.
     try:
@@ -1480,8 +1523,11 @@ def _fall_per_person(persons, tids, shape, client):
     except Exception:
         _nr = len(persons)
     if persons and (_nr == 1 or (_nr == 0 and len(persons) == 1)):   # FALL_V46
-        if _FALL_SOLO[0] is None or now - _FALL_SOLO[1] > 5.0:
+        # LAB_1224_V1: someone last seen going down is remembered for longer than someone who walked out
+        _keep = FALL_LOST_KEEP_S if _FALL_SOLO[0] is not None and _FALL_SOLO[0].state == "falling" else 5.0
+        if _FALL_SOLO[0] is None or now - _FALL_SOLO[1] > _keep:
             _FALL_SOLO[0] = FallDetector()
+            _FALL_SOLO[0].born = now
         _FALL_SOLO[1] = now
         if _FALL_SOLO[0].update(persons[0], shape) and now - _FALL_LAST_ALERT[0] > FALL_COOLDOWN_SEC \
                 and not _fall_episode_blocks(_FALL_SOLO[0], now, shape):
@@ -1509,6 +1555,8 @@ def _fall_per_person(persons, tids, shape, client):
             sent = True
     elif _nr >= 2:
         _FALL_SOLO[0] = None   # FALL_V46: only two clear people restart it
+    _fall_episodes_tick(now, [_FALL_SOLO[0]] + list(_FALL_BY_TID.values()),
+                        _FALL_SOLO[0] if persons and _nr <= 1 else None)
     for i, kp in enumerate(persons):
         tid = tids[i] if (tids and i < len(tids) and tids[i] is not None) else ("main" if i == 0 else None)
         if tid is None:
@@ -1535,6 +1583,30 @@ def _fall_per_person(persons, tids, shape, client):
         _FALL_BY_TID.pop(t, None)
         _REPLAY_BY_TID.pop(t, None)
     return sent
+
+
+# LAB_1224_V1: a fall that ends out of sight (behind furniture, or below the edge of the picture).
+FALL_LOST_S = 6.0
+FALL_LOST_KEEP_S = 30.0
+
+
+def _fall_lost_tick(now, shape, client):
+    """Every frame, also with nobody in view: the one person here was last seen going down, and has not been
+    seen since. Returns True if an alert was sent."""
+    fd = _FALL_SOLO[0]
+    if fd is None or fd.state != "falling" or not fd.down_now:
+        return False
+    gone = now - max([_FALL_SOLO[1]] + list(_TID_SEEN.values()))
+    if gone < max(FALL_LOST_S, fd.hold_needed() if fd.soft[1] else 0.0) or gone > FALL_LOST_KEEP_S:
+        return False
+    fd.state = "fallen"                                  # once per fall
+    if now - _FALL_LAST_ALERT[0] <= FALL_COOLDOWN_SEC or _fall_episode_blocks(fd, now, shape):
+        return False
+    _FALL_LAST_ALERT[0] = now
+    _fall_episode_open(fd, now)
+    print("[FALL] track=solo went down and has been out of view for %.0f s" % gone, flush=True)
+    client.alert_fall(fd.hip_drop_pct, fd.torso_angle, message="Someone went down and is now out of the camera's view")
+    return True
 
 
 def _probe_check():
@@ -2061,6 +2133,7 @@ def main():
                 except Exception:
                     pass
 
+                _fall_lost_tick(time.time(), frame.shape, client)
                 if person_present and kp is not None:
                     n_ok=kp[KP_NOSE,2]>=CONF_THRESHOLD
                     a_ok=kp[KP_LA,2]>=CONF_THRESHOLD or kp[KP_RA,2]>=CONF_THRESHOLD

@@ -98,7 +98,63 @@ def test_someone_walking_past_does_not_reopen_it():
     assert len(c.alerts) == 1, c.alerts
 
 
+# LAB_1224_V1: what the lab of 2026-12-24 found, in made-up movement (the recordings stay private) ----------
+def frames(c, steps, tid=1, x0=900.0, fps=5.0, unseen=0.0):
+    """Movement, then `unseen` seconds with nobody in view, the way the camera loop calls it."""
+    t0 = CLOCK[0]
+    for t, kp in (fall_sim.sequence(steps, fps=fps, x0=x0) if steps else []):
+        CLOCK[0] = t0 + t
+        if hasattr(am, "_fall_lost_tick"):
+            am._fall_lost_tick(CLOCK[0], SHAPE, c)
+        am._fall_per_person([kp], [tid], SHAPE, c)
+    for _ in range(int(unseen * fps)):
+        CLOCK[0] += 1.0 / fps
+        if hasattr(am, "_fall_lost_tick"):
+            am._fall_lost_tick(CLOCK[0], SHAPE, c)
+    CLOCK[0] += 1.0 / fps
+
+
+def test_an_old_alert_never_hides_a_fall_after_walking_elsewhere():
+    reset(); c = Client()
+    frames(c, [("stand", 2), ("lie", 0.8), ("lie", 10), ("kneel", 2)], x0=500.0)
+    frames(c, [("stand", 1), ("stand", 6), ("sit_chair", 1.5), ("sit_chair", 2)], x0=1600.0)   # on their feet, but across the room
+    frames(c, [("sit_chair", 3), ("lie", 0.8), ("lie", 40)], x0=500.0)          # sat down, then fell where the old alert was
+    assert len(c.alerts) == 2, c.alerts
+
+
+def test_a_fall_that_ends_out_of_view_alerts_once():
+    reset(); c = Client()
+    frames(c, [("stand", 3), ("lie", 0.8), ("lie", 1)], unseen=40)
+    assert len(c.alerts) == 1 and "out of the camera" in c.alerts[0][1], c.alerts
+    for steps in ([("stand", 5)], [("stand", 2), ("sit_chair", 2), ("sit_chair", 3)], [("stand", 2), ("bend", 1), ("bend", 2), ("stand", 1)]):
+        reset(); c = Client()
+        frames(c, steps, unseen=60)                              # walked out, or a chair hides them: nothing
+        assert not c.alerts, (steps, c.alerts)
+
+
+def test_lost_on_the_way_down_is_still_a_fall():
+    reset(); c = Client()
+    frames(c, [("stand", 3)], unseen=3.4)                        # the camera loses them while they fall
+    frames(c, [("lie", 0.2), ("lie", 8)])
+    assert len(c.alerts) == 1, c.alerts
+
+
+def test_sitting_up_after_going_down_gets_longer_but_still_alerts():
+    fd = am.FallDetector()
+    kp = fall_sim.sequence([("sit_floor", 1)])[-1][1]
+    assert fd._held_posture(kp, fd._torso_deg(kp), 1.2, 500.0)
+    for flat in ("lie", "lie_toward"):
+        k = fall_sim.sequence([(flat, 1)])[-1][1]
+        assert not fd._held_posture(k, fd._torso_deg(k), 2.5, 560.0), flat
+    fd.soft = [6, 10]
+    assert fd.hold_needed() == fd.SOFT_HOLD_S <= 20
+    fd.soft = [4, 10]
+    assert fd.hold_needed() == fd.HOLD_S
+
+
 if __name__ == "__main__":
     test_storm_is_one_alert(); test_getting_up_and_falling_again_alerts_again(); test_sitting_up_is_not_getting_up()
     test_second_person_elsewhere_still_alerts(); test_someone_walking_past_does_not_reopen_it()
+    test_an_old_alert_never_hides_a_fall_after_walking_elsewhere(); test_a_fall_that_ends_out_of_view_alerts_once()
+    test_lost_on_the_way_down_is_still_a_fall(); test_sitting_up_after_going_down_gets_longer_but_still_alerts()
     print("ALL PASS")

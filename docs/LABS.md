@@ -9,7 +9,7 @@ Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 ## The short lab, for one person alone (QUICK_LAB_V1)
 
 `python3 ~/VIGIL/tests/fall_lab.py --check`, then `python3 ~/VIGIL/tests/fall_lab.py --quick` (daylight, about 20 minutes),
-then `python3 ~/VIGIL/tests/fall_lab.py --quick --night` once it is dark (about 10 minutes). Hands-free: one beep starts a
+then `python3 ~/VIGIL/tests/fall_lab.py --quick --night` once it is dark (about 15 minutes). Hands-free: one beep starts a
 trial, two beeps end it. It replaces steps 2, 3, 5 and 7 below for one person: the same trials with clips, who VIGIL says
 is in view during every trial, a second try of anything it got wrong, and the model comparison by itself afterwards.
 Send `~/vigil_fall_lab.tar.gz`. Still needs a second person: step 4, and telling two people apart.

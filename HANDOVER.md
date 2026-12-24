@@ -41,6 +41,16 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   camera was offline; now it names the room.
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
+### 2026-12-24: day lab results and fixes (LAB_1224_V1)
+- Day lab, one person, 19 trials and 6 repeats: 6 of 9 falls caught, 7 of 10 ordinary activities left alone. All 25 were
+  replayed offline through the real alert path with the same outcome as live, then the fixes were replayed the same way
+  with the person standing up between trials: 12 of 12 falls caught (8 before), ordinary activity left alone 9 of 13 (7 before).
+- Fixed: an open alert held back a real fall although the only person in view had been on their feet elsewhere; a fall
+  that ends out of view now alerts after 6 s; time out of view no longer counts as a slow descent; upright on the floor or
+  on hands and knees waits 20 s instead of 3 s (still alerts); clothing no longer names someone against their face.
+- Still alerts on purpose: lying down on the floor, and dropping quickly to the floor and staying sitting 15 s.
+- Not yet on the Jetson or on stable. The night lab checks these fixes live.
+
 ### 2026-12-24: the short lab
 - The "alerts cleared" message behind the tab bar was reported again from a phone still on a build before 27 (the screenshot
   measures the old 96 pt position). TOAST_ABOVE_BAR_V1 now has a test for its position and for going away by itself.

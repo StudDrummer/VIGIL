@@ -25,7 +25,7 @@ everything recorded so far is kept and packed.
     python3 ~/VIGIL/tests/fall_lab.py --quick          (QUICK_LAB_V1) alone and hands-free, about 20 minutes: beeps
                                                     say when to start and stop, names are checked during the
                                                     same trials, wrong ones are repeated once, models compared after
-    python3 ~/VIGIL/tests/fall_lab.py --quick --night  the 9 that matter in the dark, about 10 minutes
+    python3 ~/VIGIL/tests/fall_lab.py --quick --night  the 12 that matter in the dark, about 15 minutes
 
 --video also saves a short video clip of each trial in fall_probes/videos/ (MODEL_CHECK_V1), so a
 different pose model can be compared on exactly these trials with tools/pose_compare.py. The
@@ -82,9 +82,11 @@ TWO_PEOPLE = ("fall_two_people", True, "Two people in the room: one walks around
 
 
 # QUICK_LAB_V1: in the dark only what night vision can change: names, sitting low, and the harder falls
-QUICK_NIGHT = ("walk", "lie_bed", "couch_slouch_fidget", "sit_floor_on_purpose", "fall_sideways", "fall_toward_camera",
+# (LAB_1224_V1: and the ones that went wrong by day on 2026-12-24)
+QUICK_NIGHT = ("walk", "lie_bed", "couch_slouch_fidget", "sit_floor_on_purpose", "kneel_look_under", "fall_forward",
+               "fall_backward_sit", "fall_sideways", "fall_toward_camera",
                "fall_slump_chair_to_floor", "fall_slow_collapse", "fall_behind_furniture")
-QUICK_REST_S = 12    # enough to read the next step; the full GAP_S only when an alert or a fall came before
+QUICK_REST_S = 15    # enough to read the next step; the full GAP_S only when an alert or a fall came before
 
 
 def log_size():
@@ -387,6 +389,8 @@ def quick(trials, night, clip, who):
             break
         label, is_fall, how, secs = todo[0]
         print("\n[%d, %d left] %s%s" % (n + 1, len(todo), "FALL: " if is_fall else "", how))
+        if last:                                       # LAB_1224_V1: staying low counts as still being on the floor
+            print("    FIRST stand all the way up and walk around the room for 10 seconds.")
         key = rest(GAP_S if last and (last["is_fall"] or last["alerted"]) else QUICK_REST_S, last and last.get("last_id"))
         if key == "r" and last:
             t = [x for x in trials if x[0] == last["label"].replace("_again", "")][0]

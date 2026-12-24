@@ -136,6 +136,28 @@ def test_second_opinion_on_new_tracks():
     assert m == "dad", (m, why)
 
 
+def test_clothes_never_outvote_the_face():
+    """LAB_1224_V1: alone in the room, the face said "mom" (+1.0) and "not dad" (-1.3); clothing said "dad", and
+    dad was shown for ten minutes. A weak look-alike match against the face is "Not sure", never a name."""
+    _fresh_hook()
+    ph._named_cache[0] = 1e18
+    ph._named_cache[1] = {"mom", "dad"}
+    for p in ("mom", "dad"):
+        ph._signatures.setdefault(p, ph._PersonSignature(p))
+    keep = ph._v8_rank
+    try:
+        ph._v8_rank = lambda t, c: [(1.1, "mom", {"face": 1.0, "appearance": 0.1}), (-1.1, "dad", {"face": -1.3, "body": 0.1})]
+        assert ph._v8_decide_new(11, "dad", "fingerprint lead |", set())[0] == "?"
+        assert ph._v8_decide_new(11, "mom", "fingerprint lead |", set())[0] == "mom"
+        # the face has no opinion, or only a faint one: nothing changes
+        ph._v8_rank = lambda t, c: [(0.2, "mom", {"appearance": 0.2}), (0.0, "dad", {"appearance": 0.0})]
+        assert ph._v8_decide_new(11, "dad", "fingerprint lead |", set())[0] == "dad"
+        ph._v8_rank = lambda t, c: [(0.0, "mom", {"face": -0.2}), (-0.5, "dad", {"face": -0.5})]
+        assert ph._v8_decide_new(11, "dad", "fingerprint lead |", set())[0] == "dad"
+    finally:
+        ph._v8_rank = keep
+
+
 def test_face_cue_on_real_photos():
     """Uses LFW photos if they are on this machine (tests/calibrate_face.py fetches them)."""
     home = os.environ.get("LFW_HOME", "/tmp/claude-0/lfw")

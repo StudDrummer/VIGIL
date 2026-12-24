@@ -169,7 +169,7 @@ def test_quick_alone():
             assert t1 - (t0 + x["first_alert_s"]) >= 30, "the next trial could be hidden after " + l
     assert (World.now - began) / 60 < 23, (World.now - began) / 60
     assert World.quiet_broken == 0 and not os.path.exists(L.LAB_FLAG)
-    # stopped half way at night: the same command carries on, and only the 9 dark trials run
+    # stopped half way at night: the same command carries on, and only the 12 dark trials run
     L.TRIALS, n = list(DAY), {"n": 0}
 
     def stop(*a, **k):
@@ -184,7 +184,7 @@ def test_quick_alone():
     L.TRIALS, L.one_trial, began = list(DAY), trial, World.now
     L.main()
     r = saved("lab_results_quick_night.json")
-    assert len({x["label"] for x in r}) == 9 and all("_night" in x["label"] for x in r), [x["label"] for x in r]
+    assert len({x["label"] for x in r}) == 12 and all("_night" in x["label"] for x in r), [x["label"] for x in r]
     assert len({x["probe"] for x in r}) == len(r)
     L.one_trial = real_trial
 
