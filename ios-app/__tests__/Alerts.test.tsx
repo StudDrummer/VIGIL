@@ -215,3 +215,35 @@ it('never says all clear while a camera is offline', async () => {
   SITES[0].online = true; mockAlerts.push(...keep);
   await act(async () => tree.unmount());
 });
+
+it('shows a bathroom sensor, says when it is offline, and lets it be removed', async () => {
+  const keep = mockAlerts.splice(0);
+  const sen = [{id: 'radar-bath', room: 'Upstairs bath', online: true, quiet_min: 1}];
+  (SITES[0] as any).sensors = sen;
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(6000);
+  await press(tree, 'Alerts');
+  expect(text(tree.toJSON())).toContain('All clear');
+  await act(async () => tree.unmount());
+  (SITES[0] as any).sensors = [{...sen[0], online: false, quiet_min: 40}];
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(6000);
+  await press(tree, 'Alerts');
+  const t = text(tree.toJSON());
+  expect(t).not.toContain('All clear');
+  expect(t).toContain('Upstairs bath sensor is offline. VIGIL cannot see falls there until it is back.');
+  const ax = require('axios').default, calls: any[] = [];
+  const old = ax.delete;
+  ax.delete = async (url: string, o: any) => { calls.push([url, o]); return {status: 200, data: {status: 'ok'}}; };
+  await press(tree, 'Today');
+  await press(tree, 'Lals Home. Homes and rooms');
+  expect(text(tree.toJSON())).toContain('Offline: check it is plugged in and its wires are in place');
+  await press(tree, 'Remove the Upstairs bath sensor');
+  expect(calls).toHaveLength(1);
+  expect(calls[0][0]).toBe('https://gw.test/s/home01/sensors/radar-bath');
+  expect(calls[0][1].headers['X-VIGIL-Key']).toBe('t');
+  expect(text(tree.toJSON())).not.toContain('Offline: check it is plugged in');
+  ax.delete = old; delete (SITES[0] as any).sensors; mockAlerts.push(...keep);
+  await act(async () => tree.unmount());
+});

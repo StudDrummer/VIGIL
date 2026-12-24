@@ -232,6 +232,9 @@ def _set_pref(site_id, key, value):
     db().commit()
 
 
+_SENSORS = {}             # SENSOR_OFFLINE_V1: camera id -> its room sensors, as last checked
+
+
 def public_site(s, _names=None, _prefs=None):
     st = _STATUS.get(s["id"], {})
     nm, hm = (_names if _names is not None else _site_names()).get(s["id"], (None, None))
@@ -239,6 +242,7 @@ def public_site(s, _names=None, _prefs=None):
     return {"id": s["id"], "name": nm or s.get("name", s["id"]), "home": hm if hm is not None else s.get("home", ""),
             "room": s.get("room", ""), "timezone": s.get("timezone", ""),
             "ntfy_topic": s.get("ntfy_topic", ""), "online": st.get("online"),
+            "sensors": [{k: x[k] for k in ("id", "room", "online", "quiet_min")} for x in _SENSORS.get(s["id"], [])],   # SENSOR_OFFLINE_V1
             "last_seen": st.get("last_seen"), "url_path": "/s/%s" % s["id"],
             "video_locked": pf.get("video_locked") == "1",
             "no_box": bool(s.get("remote") or s.get("no_box")),      # SETUP_NOBOX_V1
@@ -2103,6 +2107,49 @@ def watchdog_tick(now=None):
             else:
                 st["online"] = None
         _STATUS[s["id"]] = st
+        try:
+            _check_sensors(s)
+        except Exception as e:                       # never stops the camera checks
+            print("[SENSOR] %s" % e, flush=True)
+
+
+SENSOR_QUIET_S = int(os.environ.get("VIGIL_SENSOR_QUIET_S", "960"))    # it reports every 5 minutes: three missed
+SENSOR_OLD_NEWS_S = 6 * 3600
+
+
+def _check_sensors(s):
+    """SENSOR_OFFLINE_V1: a bathroom sensor that stops is as serious as a camera that stops, and nobody was
+    told. Same manners as the cameras: said once, only when a second check agrees, and again when it is back."""
+    try:
+        r = requests.get(s["internal_url"].rstrip("/") + "/sensors", headers={"X-VIGIL-Key": s["api_key"]}, timeout=8)
+        rows = r.json() if r.ok else None
+    except Exception:
+        rows = None
+    if not isinstance(rows, list):
+        return                                       # not reachable, or an older server: nothing learned
+    known = {x["id"]: x for x in _SENSORS.get(s["id"], [])}
+    out = []
+    for row in rows:
+        quiet = row.get("quiet_s")
+        if not row.get("sensor_id") or not isinstance(quiet, (int, float)):
+            continue
+        room, was = str(row.get("room") or "Bathroom"), known.get(row["sensor_id"])
+        x = {"id": row["sensor_id"], "room": room, "quiet_min": int(quiet // 60),
+             "streak": (was or {}).get("streak", 0) + 1 if quiet > SENSOR_QUIET_S else 0, "told": (was or {}).get("told", False)}
+        x["online"] = x["streak"] < CONFIRM_CHECKS if x["streak"] and (was is None or was["online"]) else not x["streak"]
+        where = room.lower() if room[:1].isupper() and room[1:].islower() else room
+        if was is None and quiet > SENSOR_OLD_NEWS_S:
+            x.update(online=False, told=True)        # VIGIL Cloud restarted; the family heard this long ago
+        elif not x["online"] and not x["told"]:
+            x["told"] = True
+            _alert_site(s, "VIGIL: %s sensor offline" % where,
+                        "The sensor in the %s stopped reporting. Falls there will not be detected until it is back. "
+                        "Check that it is plugged in and that its wires are in place." % where, priority="urgent")
+        elif x["online"] and x["told"]:
+            x["told"] = False
+            _alert_site(s, "VIGIL: %s sensor working again" % where, "The sensor in the %s is reporting again." % where, priority="default")
+        out.append(x)
+    _SENSORS[s["id"]] = out
 
 
 def watchdog_loop():

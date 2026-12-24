@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (27)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (28)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -102,7 +102,8 @@ const DEFAULT_CLOUD = 'https://api.vigilhealth.me';
 type CloudSite = {id:string;name:string;home?:string;room?:string;online?:boolean|null;ntfy_topic?:string;last_seen?:number|null;
   no_box?:boolean;box?:string;   // MULTI_CAM_V1: the box that carries it; SETUP_NOBOX_V1: runs on its own computer
   video_locked?:boolean;plan?:string;plan_until?:string|null;   // PRIVACY_LOCK_V1, PLAN_V1
-  consent_at?:string|null;consent_who?:string;consent_notice?:boolean};   // CONSENT_V1
+  consent_at?:string|null;consent_who?:string;consent_notice?:boolean;   // CONSENT_V1
+  sensors?:{id:string;room:string;online:boolean;quiet_min:number}[]};   // SENSOR_OFFLINE_V1: room sensors that report through this camera
 type RoomRow = CloudSite&{unseen:number|null;unseen_falls:number|null;person_present:boolean|null};   // ROOMS_V1
 type CloudCfg  = {gateway:string;token:string;email:string;sites:CloudSite[];siteId:string};
 
@@ -5702,7 +5703,7 @@ export default function App() {
         <Text style={s.pageTitle}>Today</Text>
         {cloud&&cloud.sites.length>0&&(()=>{   // HOMES_V1: the home on screen, one tap to another home
           const cur=cloud.sites.find(x=>x.id===cloud.siteId)||cloud.sites[0];
-          const anyOff=homeSites.some(x=>x.online===false);
+          const anyOff=homeSites.some(x=>x.online===false||(x.sensors||[]).some(r=>!r.online));
           const dot=anyOff?C.red:homeSites.some(x=>x.online)?C.green:C.sub;
           const many=homeList.length>1;
           return(
@@ -6229,7 +6230,8 @@ export default function App() {
   };
 
   // OFFLINE_NOT_CLEAR_V1: a camera that is offline cannot raise an alert, so the list is not "all clear"
-  const offRooms=cloud&&!demoMode?homeSitesOf(cloud.sites,cloud.siteId).filter(x=>x.online===false).map(x=>x.name):[];
+  // SENSOR_OFFLINE_V1: the same is true of a bathroom sensor
+  const offRooms=cloud&&!demoMode?homeSitesOf(cloud.sites,cloud.siteId).flatMap(x=>[...(x.online===false?[x.name]:[]),...(x.sensors||[]).filter(r=>!r.online).map(r=>`${r.room} sensor`)]):[];
   const renderAlerts=()=>(
     <ScrollView showsVerticalScrollIndicator={false} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
       <View style={s.pageHead}>
@@ -6888,6 +6890,23 @@ export default function App() {
                           onPress={()=>{setSwitcher(false);setTimeout(()=>setSetupPart({part:'place',siteId:x.id}),500);}}>
                           <Text style={{color:C.blue,fontSize:15}}>Change</Text></TouchableOpacity>
                       </TouchableOpacity>);})}
+                    {/* SENSOR_OFFLINE_V1 */}
+                    {hm.sites.flatMap(x=>(x.sensors||[]).map(r=>({...r,site:x}))).map(r=>(
+                      <View key={r.site.id+r.id} accessible accessibilityLabel={`${r.room} sensor, ${r.online?'working':'offline'}`}
+                        style={{flexDirection:'row',alignItems:'center',paddingHorizontal:20,paddingVertical:14}}>
+                        <View style={{width:10,height:10,borderRadius:6,marginRight:14,backgroundColor:r.online?C.green:C.red}}/>
+                        <View style={{flex:1}}>
+                          <Text style={{color:C.text,fontSize:17,fontWeight:'500'}}>{`${r.room} sensor`}</Text>
+                          <Text style={{color:r.online?C.muted:C.red,fontSize:12,marginTop:2}}>{r.online?'Watching for falls, no camera':'Offline: check it is plugged in and its wires are in place'}</Text>
+                        </View>
+                        {!r.online&&<TouchableOpacity accessibilityRole="button" accessibilityLabel={`Remove the ${r.room} sensor`} hitSlop={{top:10,bottom:10,left:10,right:10}} style={{minHeight:44,justifyContent:'center',paddingLeft:14}}
+                          onPress={async()=>{
+                            try{await axios.delete(`${cloud.gateway}/s/${r.site.id}/sensors/${encodeURIComponent(r.id)}`,{headers:{'X-VIGIL-Key':cloud.token},timeout:15000});
+                              setCloud(c=>c?{...c,sites:c.sites.map(y=>y.id===r.site.id?{...y,sensors:(y.sensors||[]).filter(z=>z.id!==r.id)}:y)}:c);
+                              haptic('success');toast(`${r.room} sensor removed`,{detail:'If it is plugged in again, it comes back by itself.'});}
+                            catch(e:any){haptic('error');toast('Not removed yet',{detail:plainError(e),ms:6000});}}}>
+                          <Text style={{color:C.blue,fontSize:15}}>Remove</Text></TouchableOpacity>}
+                      </View>))}
                   </View>);
               })}
             </ScrollView>

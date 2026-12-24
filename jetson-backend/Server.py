@@ -2650,9 +2650,24 @@ def sensor_event():
 def sensors_list():
     conn = get_db()
     _ensure_sensor_table(conn)
-    rows = [dict(r) for r in conn.execute("SELECT * FROM sensors ORDER BY room")]
+    # SENSOR_OFFLINE_V1: quiet_s is worked out here, by the clock that wrote last_seen
+    rows = [dict(r) for r in conn.execute(
+        "SELECT *, CAST(MAX(0, (julianday('now','localtime') - julianday(last_seen)) * 86400) AS INTEGER) AS quiet_s FROM sensors ORDER BY room")]
     conn.close()
     return jsonify(rows)
+
+
+@app.route("/sensors/<sensor_id>", methods=["DELETE"])
+@require_api_key
+def sensor_forget(sensor_id):
+    """SENSOR_OFFLINE_V1: a sensor that was taken down is forgotten, so nobody is told it is offline.
+    If it is ever plugged in again it comes back by itself with its next report. Its alerts are kept."""
+    conn = get_db()
+    _ensure_sensor_table(conn)
+    n = conn.execute("DELETE FROM sensors WHERE sensor_id=?", (sensor_id,)).rowcount
+    conn.commit()
+    conn.close()
+    return (jsonify({"status": "ok"}), 200) if n else (jsonify({"status": "error", "reason": "no such sensor"}), 404)
 
 
 # OUTCOME_V1 ----------------------------------------------------------------

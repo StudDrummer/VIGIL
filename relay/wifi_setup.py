@@ -14,6 +14,7 @@ Uses NetworkManager (Raspberry Pi OS Bookworm and later).
 import html
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -417,6 +418,66 @@ def ensure_dns(now):
     return "dns fixed"
 
 
+# STRONGER_WIFI_V1: a home with several Wi-Fi points (a mesh, an extender) gives them all one name, and a box
+# can hold on to the far one it joined first (home02 sat at -81 dBm). Only when the signal has been weak for
+# two minutes does it look; it moves only to the same Wi-Fi, clearly stronger, and at most once in 6 hours.
+WEAK_DBM = -75
+STRONGER_DB = 12
+_ROAM = {"seen": [], "look_at": 0.0, "wait": 1800}
+
+
+def link_now():
+    """(network name, access point, dBm) of the Wi-Fi in use, or None."""
+    rc, out = sh("iw", "dev", "wlan0", "link", timeout=6)
+    m = re.search(r"Connected to ([0-9a-f:]{17})", out)
+    ssid, sig = re.search(r"SSID: (.+)", out), re.search(r"signal: (-?\d+)", out)
+    return (ssid.group(1).strip(), m.group(1), int(sig.group(1))) if rc == 0 and m and ssid and sig else None
+
+
+def access_points(ssid):
+    """[(dBm, access point)] of this same network, strongest first."""
+    rc, out = sh("iw", "dev", "wlan0", "scan", timeout=20)
+    found, cur = [], None
+    for line in out.splitlines():
+        m = re.match(r"BSS ([0-9a-f:]{17})", line)
+        t = line.strip()
+        if m:
+            cur = [None, m.group(1)]
+        elif cur and t.startswith("signal:"):
+            cur[0] = int(float(t.split()[1]))
+        elif cur and t.startswith("SSID:") and t[5:].strip() == ssid and cur[0] is not None:
+            found.append((cur[0], cur[1]))
+    return sorted(found, reverse=True)
+
+
+def stronger_wifi(now):
+    here = link_now()
+    if not here or wired():
+        _ROAM["seen"] = []
+        return None
+    ssid, bssid, dbm = here
+    _ROAM["seen"] = (_ROAM["seen"] + [dbm])[-8:]
+    usual = sorted(_ROAM["seen"])[len(_ROAM["seen"]) // 2]
+    if len(_ROAM["seen"]) < 8 or usual >= WEAK_DBM or now < _ROAM["look_at"]:
+        return None
+    best = next(((s_, b) for s_, b in access_points(ssid) if b != bssid), None)
+    if not best or best[0] < usual + STRONGER_DB:
+        _ROAM["look_at"] = now + _ROAM["wait"]          # nothing better: look less and less often
+        _ROAM["wait"] = min(6 * 3600, _ROAM["wait"] * 2)
+        return None
+    rc, out = sh("nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active")
+    name = next((l.rsplit(":", 1)[0].replace("\\:", ":") for l in out.splitlines() if l.endswith(":wlan0")), None)
+    if not name:
+        return None
+    _ROAM.update(seen=[], look_at=now + 6 * 3600, wait=1800)
+    print("[net] weak Wi-Fi (%d dBm); moving to a closer access point (%d dBm)" % (usual, best[0]), flush=True)
+    rc, out = sh("nmcli", "connection", "up", name, "ap", best[1], timeout=45)
+    if rc != 0:                                          # never left without: back to whichever answers
+        sh("nmcli", "device", "connect", "wlan0", timeout=45)
+        return "stayed"
+    return "moved"
+
+
 def saved_ssid(name):
     """SAVED_SSID_V1: a saved Wi-Fi's real network name. The saved entry's own name often differs
     (Raspberry Pi Imager calls it "preconfigured", NetworkManager adds " 1" to repeats), and
@@ -531,7 +592,7 @@ def tick(now=None):
         if st == "internet":
             NET.update(offline_since=None, level=0, gone_checked=False, local_since=None, ever_online=True, cant_join=False)
             ensure_dns(now)
-            return st
+            return "moved to a closer access point" if stronger_wifi(now) == "moved" else st
         # "local": on a Wi-Fi whose internet is down. Usually the router's problem, so wait. But if this
         # box has never been online since it started (just set up on the wrong network, or a guest
         # Wi-Fi with a sign-in page), offer setup after 15 minutes.
