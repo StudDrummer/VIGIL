@@ -1969,13 +1969,38 @@ def _stall_reason(now, beat, last_new, is_stream):
     return None
 
 
+def _no_login(src):
+    """LOG_LOGIN_V1: a camera address without its user name and password, for the log."""
+    import re
+    return re.sub(r"//[^/]*@", "//", str(src))
+
+
+STUCK_TRACE_S = 15.0
+
+
+def _trace_if_stuck(now, beat, traced):
+    """STUCK_TRACE_V1: once per freeze, write down where every thread is. On 2026-12-24 the program froze when
+    the first person came into view, and the restart after 2 minutes threw the unwritten log lines away."""
+    if not beat or now - beat < STUCK_TRACE_S or traced == beat:
+        return traced
+    import faulthandler
+    print("[STUCK] no new frame handled for %.0f s; this is where it is:" % (now - beat), flush=True)
+    try:
+        faulthandler.dump_traceback(file=sys.stdout, all_threads=True)
+    except Exception as e:
+        print("[STUCK] could not write it down: %s" % e, flush=True)
+    return beat
+
+
 def _start_stall_watchdog(src):
     import threading
     is_stream = isinstance(src, str) and src.lower().startswith(("rtsp", "http"))
 
     def _watch():
+        traced = 0.0
         while True:
-            time.sleep(15)
+            time.sleep(5)
+            traced = _trace_if_stuck(time.time(), _BEAT["t"], traced)
             cap = _LIVE.get("cap")
             why = _stall_reason(time.time(), _BEAT["t"], getattr(cap, "last_new", 0), is_stream)
             if why:
@@ -2003,12 +2028,12 @@ def main():
     print(f"[INIT] Loading model: {args.model}")
     model=YOLO(args.model)
     src=int(args.source) if args.source.isdigit() else args.source
-    print(f"[INIT] Opening source: {src}")
+    print(f"[INIT] Opening source: {_no_login(src)}")
     cap=ThreadedCapture(src)
     _LIVE["cap"] = cap; _live_start()   # LIVE_SMOOTH_V1
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     if not cap.isOpened():
-        print(f"[FATAL] Cannot open: {src}"); sys.exit(1)
+        print(f"[FATAL] Cannot open: {_no_login(src)}"); sys.exit(1)
 
     client=ServerClient(args.server)
     client.room_id = args.room_id
