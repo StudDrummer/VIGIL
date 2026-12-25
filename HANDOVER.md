@@ -53,6 +53,9 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
 - Stress test (about 4,500 made-up situations: camera drop-outs, changing ids, missing points, 3-12 fps, two people): nothing
   worse than before, drop-outs 332 of 360 falls against 321. Old weak spot, unchanged: a slow slide off a chair that ends
   sitting is missed about half the time.
+- THRESHOLDS_FAST_V1: the camera program froze for up to 133 s when the first person came into view after a restart, and
+  watched nobody meanwhile (found by the night check, located by STUCK_TRACE_V1). It compared every saved look with every
+  other because the names were not loaded yet. Same code is in the cloud: ship it with the next "ship it".
 - COMPARE_APART_V1: the first comparison with the bigger models ran out of memory on the Jetson (NVML_SUCCESS assert) and
   stopped. Each model now runs in its own process, a failure costs only that model, and finished ones are kept.
 - pose_compare now scores clips through the whole alert path, tries yolo11m-pose and yolo26m-pose, and prints "seen falling".

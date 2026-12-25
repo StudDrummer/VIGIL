@@ -1361,6 +1361,8 @@ def _v8_observe(all_persons, track_ids, boxes, frame):
     _V8_ST["frame"] += 1
     if _VR is not None and _VR.EMBEDDER.kind:
         try:
+            if not _VR.GALLERY.named:                    # THRESHOLDS_FAST_V1: right after a start, know the family first
+                _VR.GALLERY.named = set(_named_ids())
             _V8.appearance_acc = float(_VR.GALLERY.thresholds(_VR.EMBEDDER.kind)[0])
         except Exception:
             pass

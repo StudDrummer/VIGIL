@@ -454,6 +454,8 @@ class Gallery:
         top = -np.sort(-s, axis=1)[:, :kk]
         return float(top.mean())
 
+    LEARN_FROM = 12          # people compared with each other: a household, never every look ever saved
+
     def thresholds(self, kind):
         """(accept, margin). Learned from the gallery when it has enough
         data: accept just above the highest 'different person' similarity."""
@@ -466,21 +468,20 @@ class Gallery:
             # Learn only from named people: an unnamed duplicate of someone is
             # not a "different person" and would push the bar up wrongly.
             people = [p for p, v in self.vecs.items() if len(v) >= 8 and (not self.named or p in self.named)]
+            people = sorted(people, key=lambda p: -len(self.vecs[p]))[:self.LEARN_FROM]    # THRESHOLDS_FAST_V1
             if len(people) < 2:
                 self.th = base
                 return self.th
+            # THRESHOLDS_FAST_V1: whole tables at once. One saved view at a time took 133 s in a home with 130
+            # saved looks, and nobody was watched for falls meanwhile. Same numbers as before.
             gen, imp = [], []
             for p in people:
-                g = self.vecs[p]
-                for i in range(len(g)):
-                    rest = np.delete(g, i, axis=0)
-                    s = self._sim(rest, g[i][None])[:, 0]
-                    gen.append(float(np.sort(s)[-3:].mean()))
-                    for q in people:
-                        if q == p:
-                            continue
-                        s2 = self._sim(self.vecs[q], g[i][None])[:, 0]
-                        imp.append(float(np.sort(s2)[-3:].mean()))
+                own = np.array(self._sim(self.vecs[p], self.vecs[p]))
+                np.fill_diagonal(own, -2.0)                      # a view is not compared with itself
+                gen.extend(np.sort(own, axis=1)[:, -3:].mean(axis=1).tolist())
+                for q in people:
+                    if q != p:
+                        imp.extend(np.sort(self._sim(self.vecs[p], self.vecs[q]), axis=1)[:, -3:].mean(axis=1).tolist())
             hi_imp = float(np.percentile(imp, 99)) if imp else base[0]
             lo_gen = float(np.percentile(gen, 10)) if gen else base[0]
             accept = min(max(hi_imp + 0.02, base[0] - 0.06), base[0] + 0.04)
