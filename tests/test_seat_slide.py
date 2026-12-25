@@ -33,6 +33,44 @@ def test_a_slide_after_a_long_time_in_the_chair_is_reported():
     assert all(len(a) == 1 for a in r), r
 
 
+def nearer(steps, start, end, t0, t1, seed):
+    """The same movements seen by a real camera: the body grows as they walk toward it, shrinks as they leave."""
+    out = []
+    for t, k in T.fall_sim.sequence(steps, fps=FPS, seed=seed, x0=900.0):
+        s = start + (end - start) * min(1.0, max(0.0, (t - t0) / (t1 - t0)))
+        k = k.copy(); k[:, 0] = 960 + (k[:, 0] - 960) * s; k[:, 1] = 150 + (k[:, 1] - 150) * s
+        out.append((t, k))
+    return out
+
+
+def test_their_height_follows_them_across_the_room():
+    chair = [("stand", 3), ("stand", 4), ("sit_chair", 1.5), ("sit_chair", 30)]
+    for start, end in ((0.5, 1.0), (1.0, 0.5)):
+        for steps, alerts in ((chair + [("sit_floor", 0.8), ("sit_floor", 25)], 1), (chair, 0)):
+            for seed in range(5):
+                T.reset(); c, t0 = T.Client(), T.CLOCK[0]
+                for t, kp in nearer(steps, start, end, 3.0, 7.0, seed):
+                    T.CLOCK[0] = t0 + t
+                    am._fall_per_person([kp], [1], T.SHAPE, c)
+                assert len(c.alerts) == alerts, ("size %.1f to %.1f" % (start, end), alerts, c.alerts)
+
+
+def test_an_alert_that_was_held_back_never_silences_the_next_fall():
+    """A repeat at the same spot is not sent. It must not start the pause between alerts either: they get up,
+    walk off, fall for real within that pause, and the family has to hear about it."""
+    for two in (False, True):
+        T.reset(); c = T.Client()
+        helper = T.fall_sim.sequence([("stand", 1)])[-1][1].copy() if two else None
+        if two:
+            helper[:, 0] += 1500 - helper[:, 0].mean()
+        T.play(c, [("stand", 3), ("lie", 0.8), ("lie", 45)], fps=FPS, x0=500.0, extra=helper)
+        first = len(c.alerts)
+        T.play(c, [("sit_floor", 2), ("sit_chair", 2), ("sit_chair", 5), ("sit_floor", 0.8), ("sit_floor", 16)], fps=FPS, x0=500.0, extra=helper)
+        assert first == 1 and len(c.alerts) == 1, (two, c.alerts)                 # the slide there is held back
+        T.play(c, [("stand", 1.5), ("stand", 6), ("lie", 0.8), ("lie", 12)], fps=FPS, x0=500.0, extra=helper)
+        assert len(c.alerts) == 2, (two, c.alerts)
+
+
 def test_the_alert_says_what_was_seen():
     a = run([("stand", 4), ("sit_floor", 0.8), ("sit_floor", 25)], seeds=[0])[0]
     assert a and a[0][1] == SITS, a

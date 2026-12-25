@@ -100,6 +100,42 @@ def keypoint_tracks(model, path, tracker_cfg, imgsz=None):
                            "low": float(np.mean(low)) if low else 0.0}
 
 
+def points_file(model, clip, tracker, imgsz):
+    """POINTS_KEPT_V1: where the body points one model found in one clip are kept. Only dots and times, no picture."""
+    import hashlib
+    try:
+        with open(tracker) as f:
+            cfg = f.read()
+    except OSError:
+        cfg = str(tracker)
+    d = os.path.join(BASE, "fall_probes", "compare", "points")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "%s__%s__%s.npz" % (os.path.basename(model), os.path.basename(clip)[:-4],
+                                               hashlib.md5(json.dumps([cfg, imgsz]).encode()).hexdigest()[:6]))
+
+
+def keep_points(path, tracks, shape, cs):
+    rows = [(tid, t) for tid, v in tracks.items() for t, _k in v]
+    kps = [k for v in tracks.values() for _t, k in v]
+    with open(path + ".tmp", "wb") as f:
+        np.savez_compressed(f, rows=np.array(rows, float).reshape(-1, 2), kps=np.array(kps, np.float32).reshape(-1, 17, 3),
+                            shape=np.array(shape if shape is not None else ()), stats=json.dumps(cs, default=float))
+    os.replace(path + ".tmp", path)
+
+
+def kept_points(path):
+    """What keypoint_tracks returned for this model and clip before, or None. New fall rules then take seconds to
+    try on every model, instead of two hours on the Jetson."""
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            tracks = {}
+            for (tid, t), k in zip(z["rows"], z["kps"]):
+                tracks.setdefault(int(tid), []).append((float(t), k))
+            return tracks, tuple(int(x) for x in z["shape"]) or None, json.loads(str(z["stats"]))
+    except Exception:                               # none yet, or cut off half way: measure it
+        return None
+
+
 def decide(base, other, budget_ms=1000.0 / 12):
     """POSE_COMPARE_V2: switch only if falls caught and ordinary activity left alone are both at least as good,
     and the slow frames (p95) still fit 12 frames a second."""
@@ -240,9 +276,11 @@ def main():
                                                            ", imgsz %s" % (imgsz,) if imgsz else ""))
     summary = {}
     for m in models:
+        kept = {c: kept_points(points_file(m, c, tracker, imgsz)) for c in clips}
         try:
-            model = YOLO(m, task="pose")
-            model.vigil_half = os.path.basename(m).endswith("m-pose.pt")
+            model = None if all(kept.values()) else YOLO(m, task="pose")
+            if model is not None:
+                model.vigil_half = os.path.basename(m).endswith("m-pose.pt")
         except Exception as e:
             print("%s: could not load (%s).\n  YOLO26 needs ultralytics 8.4 or newer; an .engine is made by "
                   "tools/export_engines.sh on this Jetson.\n" % (m, e))
@@ -254,7 +292,10 @@ def main():
             name = os.path.basename(c)
             is_fall = "_fall_" in name
             night = "_night" in name
-            tracks, shape, cs = keypoint_tracks(model, c, tracker, imgsz)
+            if kept[c] is None:
+                kept[c] = keypoint_tracks(model, c, tracker, imgsz)
+                keep_points(points_file(m, c, tracker, imgsz), *kept[c])
+            tracks, shape, cs = kept[c]
             st["ms"] += cs["ms"]; st["found"].append(cs["found"]); st["conf"].append(cs["conf"]); st["low"].append(cs["low"])
             real = [v for v in tracks.values() if len(v) >= 5]
             if "two_people" not in name:            # one person in the clip: more than one track is an ID switch

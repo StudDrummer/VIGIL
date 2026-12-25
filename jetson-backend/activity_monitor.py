@@ -1071,7 +1071,7 @@ class FallDetector:
         # SEAT_SLIDE_V1: remember how tall they are when on their feet. The history holds only seconds of
         # pictures, so someone sliding off a chair, or 8 s after going down, had no standing height left.
         # Nobody crosses the room without being on their feet, so it stays right for where they are.
-        if compact and legs_up and not leaning:
+        if compact and legs_up:
             self.stood_h = h if self.stood_h is None else max(h, self.stood_h + 0.1 * (h - self.stood_h))
         # FALL_V5: what the torso angle cannot see
         top, bot = float(pts[:, 1].min()), float(pts[:, 1].max())
@@ -1548,6 +1548,18 @@ def _fall_episode_open(fd, now):
     del _FALL_EPISODES[:-6]
 
 
+def _fall_to_send(fd, kp, shape, now):
+    """One frame for one person: True if there is a fall to report now.
+    HELD_BACK_V1: a repeat that is held back was never sent, so it must not start this person's 30 s pause.
+    It used to: a slide at the old spot was held back, and a real fall seconds after getting up stayed silent."""
+    if not fd.update(kp, shape):
+        return False
+    if now - _FALL_LAST_ALERT[0] > FALL_COOLDOWN_SEC and not _fall_episode_blocks(fd, now, shape):
+        return True
+    fd.last_alert = 0.0
+    return False
+
+
 def _fall_per_person(persons, tids, shape, client):
     """Run a fall detector for every tracked person. Returns True if an alert was sent."""
     now = time.time()
@@ -1568,8 +1580,7 @@ def _fall_per_person(persons, tids, shape, client):
             _FALL_SOLO[0] = FallDetector()
             _FALL_SOLO[0].born = now
         _FALL_SOLO[1] = now
-        if _FALL_SOLO[0].update(persons[0], shape) and now - _FALL_LAST_ALERT[0] > FALL_COOLDOWN_SEC \
-                and not _fall_episode_blocks(_FALL_SOLO[0], now, shape):
+        if _fall_to_send(_FALL_SOLO[0], persons[0], shape, now):
             _FALL_LAST_ALERT[0] = now
             _fd = _FALL_SOLO[0]
             _fall_episode_open(_fd, now)
@@ -1605,8 +1616,7 @@ def _fall_per_person(persons, tids, shape, client):
         fd = _FALL_BY_TID.get(tid)
         if fd is None:
             fd = _FALL_BY_TID[tid] = FallDetector()
-        if fd.update(kp, shape) and now - _FALL_LAST_ALERT[0] > FALL_COOLDOWN_SEC \
-                and not _fall_episode_blocks(fd, now, shape):
+        if _fall_to_send(fd, kp, shape, now):
             _FALL_LAST_ALERT[0] = now
             _fall_episode_open(fd, now)
             print(f"[FALL] track={tid} hip={fd.hip_drop_pct:.2f} torso={fd.torso_angle:.0f} aspect={fd.aspect:.2f}", flush=True)

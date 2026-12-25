@@ -58,6 +58,18 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   falls (1,647 before), ordinary activity left alone 2,277 of 2,400 (2,345 before; all extra ones are briskly sitting on the floor on purpose).
   The lab recordings give the same outcomes as before. The alert now says "went down quickly and is still sitting there".
   Not yet tried live. The app's explanation is in App.tsx but not yet in a build (the owner builds last).
+- Same evening, second pass over all 43 recordings and simulated ordinary life at the live speed, near and far:
+  - The remembered standing height did not follow someone walking toward the camera (my own first version of SEAT_SLIDE_V1): fixed.
+  - HELD_BACK_V1, older: a repeat held back at the same spot still started the 30 s pause, so a real fall soon after was silent.
+  - Replayed now: 24 of 25 falls (the one missed was too thinly recorded; it was caught live), ordinary activity left alone 13 of 18.
+    The 5: sitting down fast on the floor (2), lying down on the floor on purpose (2), kneeling on the floor for over 20 s (1).
+  - No false alert in 372 simulated ordinary scenes (chairs, bending, crouching, kneeling, floor sitting done slowly); sitting on
+    the floor fast and staying is one alert.
+- POINTS_KEPT_V1: pose_compare.py keeps each model's body points (fall_probes/compare/points, packed with the lab file), so new
+  fall rules can be tried on every model offline. Run once on the Jetson: fall_lab.py --compare --night, then --compare.
+- Names in the dark: VIGIL answered "Not sure" because clothes and body looked the same for two family members in infrared. Not fixed.
+  The odd saved heights (25.0) are stored but not used to recognise anyone.
+- The owner does not want another day lab until everything that can be tested without him is done.
 - Open: the Tapo camera password was in old camera logs on the Jetson and in lab files: to be changed.
 
 ### 2026-12-24: day lab results and fixes (LAB_1224_V1)

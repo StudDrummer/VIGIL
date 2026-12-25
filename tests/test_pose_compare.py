@@ -106,6 +106,18 @@ r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=TMP)
 check("run again: only the missing model is tried", set(open(os.path.join(TMP, "ran.txt")).read().split()) == {"yolo11m-pose.pt"}
       and len([l for l in r.stdout.splitlines() if l.endswith("one-person clips")]) == 4, r.stdout[-900:])
 
+# POINTS_KEPT_V1: new fall rules (here: a new bed area) are tried on the kept body points, without running a model again
+P = os.path.join(TMP, "fall_probes", "compare", "points")
+check("the body points of every finished model and clip are kept", len(os.listdir(P)) == 24, sorted(os.listdir(P)))
+json.dump([{"x1": 0.9, "y1": 0.9, "x2": 0.95, "y2": 0.95}], open(os.path.join(TMP, "fall_zones.json"), "w"))
+open(os.path.join(TMP, "ran.txt"), "w").close()
+r2 = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=TMP)
+new = [l for l in r2.stdout.splitlines() if l.endswith("one-person clips")]
+check("new rules: scored again from the kept points, no model run twice", set(open(os.path.join(TMP, "ran.txt")).read().split()) == {"yolo11m-pose.pt"}, r2.stdout[-900:])
+check("... with the same table as before", new == [l for l in r.stdout.splitlines() if l.endswith("one-person clips")] and len(new) == 4, new)
+open(os.path.join(P, sorted(os.listdir(P))[0]), "wb").write(b"cut off")
+check("a file cut off half way is measured again, not trusted", pc.kept_points(os.path.join(P, sorted(os.listdir(P))[0])) is None)
+
 check("the camera code's own clock is put back", fall_eval.am.time.time() > 1.6e9)
 sys.argv = ["x", "--tracker", "t.yaml", "a.pt"]
 check("options are read and removed", pc.arg("--tracker") == "t.yaml" and sys.argv == ["x", "a.pt"], sys.argv)
