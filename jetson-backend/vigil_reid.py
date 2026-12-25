@@ -161,7 +161,32 @@ class Gallery:
         self.last_best = None
         self.last_top = []
         self.last_kind = None
+        # NIGHT_LOOKS_V1: how people look in night vision is a second memory. vecs, pinned and the learned bars
+        # above are always those of the light it is now; the other light's wait here.
+        self.night = False
+        self._other = {"vecs": {}, "pinned": {}, "th": None, "th_t": 0.0, "proj": None, "cal": (1.0, 0.0)}
         self.load()
+
+    def use_light(self, night):
+        """NIGHT_LOOKS_V1: switch to the memory for this light. False if it has to wait a moment."""
+        if bool(night) == self.night:
+            return True
+        if self._learning:                           # the background learning reads the day memory
+            return False
+        now = {k: getattr(self, k) for k in self._other}
+        for k, v in self._other.items():
+            setattr(self, k, v)
+        self._other, self.night = now, bool(night)
+        return True
+
+    def everyone(self):
+        """Everyone with any look remembered, by day or by night."""
+        return set(self.vecs) | set(self._other["vecs"])
+
+    def _both(self):
+        """[(day vecs, pinned), (night vecs, pinned)] whichever is in use."""
+        a, b = (self.vecs, self.pinned), (self._other["vecs"], self._other["pinned"])
+        return [b, a] if self.night else [a, b]
 
     # ---------------------------------------------------------- storage
     def load(self):
@@ -171,6 +196,9 @@ class Gallery:
             for i, pid in enumerate(meta["pids"]):
                 self.vecs[pid] = z["v%d" % i].astype(np.float32)
                 self.pinned[pid] = z["p%d" % i].astype(bool)
+            for i, pid in enumerate(meta.get("night", [])):            # NIGHT_LOOKS_V1
+                self._other["vecs"][pid] = z["n%d" % i].astype(np.float32)
+                self._other["pinned"][pid] = z["q%d" % i].astype(bool)
             if "proj" in z.files:
                 self.proj = z["proj"].astype(np.float32)
                 self.cal = tuple(meta.get("cal", (1.0, 0.0)))
@@ -184,17 +212,22 @@ class Gallery:
         if not (self.dirty and (force or now - self.saved > 60)):
             return
         try:
-            pids = [p for p in self.vecs if len(self.vecs[p])]
-            meta = {"pids": pids}
-            if self.proj is not None:
-                meta["cal"] = list(self.cal)
+            (day, dpin), (nig, npin) = self._both()
+            proj, cal = (self._other["proj"], self._other["cal"]) if self.night else (self.proj, self.cal)
+            pids = [p for p in day if len(day[p])]
+            meta = {"pids": pids, "night": [p for p in nig if len(nig[p])]}
+            if proj is not None:
+                meta["cal"] = list(cal)
                 meta["adapt"] = self.adapt_info
             arrs = {"meta": np.array(json.dumps(meta))}
-            if self.proj is not None:
-                arrs["proj"] = self.proj.astype(np.float32)
+            if proj is not None:
+                arrs["proj"] = proj.astype(np.float32)
             for i, p in enumerate(pids):
-                arrs["v%d" % i] = self.vecs[p].astype(np.float16)
-                arrs["p%d" % i] = self.pinned[p].astype(np.uint8)
+                arrs["v%d" % i] = day[p].astype(np.float16)
+                arrs["p%d" % i] = dpin[p].astype(np.uint8)
+            for i, p in enumerate(meta["night"]):                        # NIGHT_LOOKS_V1
+                arrs["n%d" % i] = nig[p].astype(np.float16)
+                arrs["q%d" % i] = npin[p].astype(np.uint8)
             tmp = self.path + ".tmp.npz"
             np.savez_compressed(tmp, **arrs)
             os.replace(tmp, self.path)
@@ -255,11 +288,16 @@ class Gallery:
 
     def merge(self, src, dst, pin_all=True):
         """'Same as' in the app: the caregiver confirmed these are one person."""
-        if src in self.vecs:
-            v, p = self.vecs.pop(src), self.pinned.pop(src)
-            if len(v):
-                self.add(dst, v, pin=pin_all)
-            self.dirty = True
+        was = self.night
+        for _ in range(2):                               # NIGHT_LOOKS_V1: both memories
+            if src in self.vecs:
+                v, p = self.vecs.pop(src), self.pinned.pop(src)
+                if len(v):
+                    self.add(dst, v, pin=pin_all)
+                self.dirty = True
+            if not self.use_light(not self.night):
+                break
+        self.use_light(was)
 
     def others_best(self, vecs, pid):
         """Highest score of these fingerprints against any OTHER named person."""
@@ -290,6 +328,8 @@ class Gallery:
     # ---------------------------------------------------------- ADAPT_V1
     def maybe_learn(self, force=False):
         """Relearn after every 5 new verified looks, or every 6 hours."""
+        if self.night:                                   # NIGHT_LOOKS_V1: learned from day looks only
+            return
         npin = int(sum(int(p.sum()) for p in self.pinned.values()))
         due = force or npin >= self._pinned_at_learn + 5 or time.time() - self._learn_t > 6 * 3600
         if not due or self._learning:
@@ -428,6 +468,8 @@ class Gallery:
     def drop(self, pid):
         self.vecs.pop(pid, None)
         self.pinned.pop(pid, None)
+        self._other["vecs"].pop(pid, None)               # NIGHT_LOOKS_V1
+        self._other["pinned"].pop(pid, None)
         self.dirty = True
 
     # ---------------------------------------------------------- matching
@@ -464,6 +506,8 @@ class Gallery:
             return self.th
         self.th_t = now
         base = (0.72, 0.05) if kind == "dinov2" else (0.82, 0.04)
+        if self.night:                   # NIGHT_LOOKS_V1: grey pictures of anyone are more alike
+            base = (base[0] + 0.06, base[1])
         try:
             # Learn only from named people: an unnamed duplicate of someone is
             # not a "different person" and would push the bar up wrongly.
@@ -485,6 +529,8 @@ class Gallery:
             hi_imp = float(np.percentile(imp, 99)) if imp else base[0]
             lo_gen = float(np.percentile(gen, 10)) if gen else base[0]
             accept = min(max(hi_imp + 0.02, base[0] - 0.06), base[0] + 0.04)
+            if self.night and lo_gen > hi_imp:      # half way, so a stranger in the dark does not get a family name
+                accept = max(accept, (hi_imp + lo_gen) / 2)
             if lo_gen < accept:          # people overlap: demand a clearer margin
                 margin = base[1] + 0.03
             else:
@@ -532,7 +578,8 @@ class Gallery:
         self.last_kind = "named"
         if b >= acc and (s2 is None or b - s2 >= mar):
             return pid, "strong | " + txt
-        if s2 is not None and b >= LEAD_FLOOR and b - s2 >= LEAD_GAP:
+        lead = max(LEAD_FLOOR, acc - 0.05) if self.night else LEAD_FLOOR     # NIGHT_LOOKS_V1
+        if s2 is not None and b >= lead and b - s2 >= LEAD_GAP:
             return pid, "lead | " + txt
         self.last_kind = "looks"
         if rs and ((rs[0][0] >= acc and rs[0][0] - b >= mar)

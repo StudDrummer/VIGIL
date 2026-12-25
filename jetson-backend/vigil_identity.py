@@ -310,6 +310,7 @@ class Fusion:
         self.walk_gal = {}          # pid -> list of walk signatures (verified only)
         self.stats = {s: {"same": [], "diff": []} for s in SIGNALS}
         self.appearance_acc = None  # accept threshold of the fingerprint model
+        self.night = False          # NIGHT_LOOKS_V1: what this house taught about looks was taught by day
         self.log = deque(maxlen=200)
         self.saved = 0.0
         self.dirty = False
@@ -388,6 +389,8 @@ class Fusion:
         else:
             pri = PRIORS[s]
         st = self.stats[s]
+        if s == "appearance" and self.night:
+            return pri
         if len(st["same"]) >= MIN_EXAMPLES and len(st["diff"]) >= MIN_EXAMPLES:
             ms, ss = float(np.mean(st["same"])), float(np.std(st["same"])) + 1e-3
             md, sd_ = float(np.mean(st["diff"])), float(np.std(st["diff"])) + 1e-3
@@ -432,7 +435,7 @@ class Fusion:
 
     # ---- learning
     def add_example(self, s, x, same):
-        if x is None or (isinstance(x, float) and math.isnan(x)):
+        if x is None or (isinstance(x, float) and math.isnan(x)) or (s == "appearance" and self.night):
             return
         q = self.stats[s]["same" if same else "diff"]
         q.append(round(float(x), 4))

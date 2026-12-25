@@ -7,6 +7,32 @@ so the next session (person or agent) can start from here instead of from memory
 Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
+## State (2026-12-25, on main, NOT shipped)
+"Fix everything on the not-perfect-yet list", app build 31. Each item has a marker in the code and a test.
+- FALL_FOLLOW_V1, BED_FALL_V1 (activity_monitor.py, tests/test_fall_follow.py). Found by replaying 160 public clips
+  (GMDCSA24, MIT licence: 4 people, 3 rooms, 68 falls to the floor, 11 onto a bed, 81 ordinary) through the live camera's own
+  steps, with today's model (YOLOv8n). Beds were marked by hand; clips stop right after the fall, so the last posture was held 25 s.
+  | | before | now |
+  |---|---|---|
+  | one person, 10 pictures/s | 58 of 68 | 64 of 68 |
+  | a second person in the picture (two clips put side by side) | 31 of 68 | 62 of 68 |
+  | cloud camera as it was (newest rules off), 10 / 2 pictures/s | 49 / 47 of 68 | 64 / 55 of 68 |
+  | ordinary clips that alerted | 8 of 81 | 8 of 81 (push-ups, sitting or lying down on the floor) |
+  | onto a bed | 0 of 11 alerted | 0 of 11 |
+  Causes: the tracker renumbers a falling person and with two people the new number started from nothing; clothes on a hook
+  took over the memory or held back "went down and disappeared"; someone falling out of bed waited for the 60 s rule; shapes on
+  the floor below 0.5 certainty were dropped. The owner's 43 lab clips: unchanged for all five models.
+  CAREFUL: the rules were improved on these same clips, so expect less in a new home. "Two people" is made from two videos.
+- FALL_V5_CLOUD_V1: cloud cameras run the newest fall rules by default. One home: `vigilctl.py edit-camera ID --new-falls off`.
+- NIGHT_LOOKS_V1 (vigil_reid.py, person_hook.py, vigil_identity.py, tests/test_night_looks.py): looks in night vision are kept and
+  compared separately from daytime looks; a stranger must score much closer at night. Not tried on a live night camera yet.
+- CAMERA_SPOT_V1 (camera_spot.py, GET /camera/spot, CameraSetup in App.tsx): the app shows the live picture, says what to change
+  about the camera's place and when it is good, then marks furniture. Always skippable. Tried on the four public scenes as filmed
+  and with ten deliberate mistakes each. It does not judge mounting height: walking did not reveal it reliably, so that is a tip.
+- FURNITURE_V2: eight kinds plus a name of their own, 12 instead of 6, "nothing to mark" is an answer, floor/rug/hallway refused.
+- BUILD_PAUSE_V1: `switch_model.py --pause-camera` gives the engine build all the memory; a system timer also brings the camera back.
+- Not seen on a phone yet: the new screens (type check and jest only).
+
 ## State (2026-12-22)
 - Shipped 2026-12-22 evening: everything under "Evening of 2026-12-22", and BACKUP_ROOT_V1. App build 27 is on main.
 - What to build next and why, with sources: the owner has the product research file of 2026-12-22 (kept out of this public repo).

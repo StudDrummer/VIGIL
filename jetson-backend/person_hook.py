@@ -451,7 +451,7 @@ def _forget_all_but(keep):
     """CLEAR_UNNAMED_V1: drop what is remembered about everyone not in `keep`."""
     gone = set(_signatures) | set(_BODY) | set(_PROP) | set(_PROP_VER)
     if _VR is not None:
-        gone |= set(_VR.GALLERY.vecs)
+        gone |= _VR.GALLERY.everyone()
     if _V8 is not None:
         gone |= set(_V8.face_gal) | set(_V8.walk_gal)
     gone -= set(keep)
@@ -1234,9 +1234,68 @@ def _read_mode():
     return _mode
 
 
+# NIGHT_LOOKS_V1: in night vision everyone is grey, and compared with their colour pictures all look alike.
+# Looks taken in the dark are compared only with looks taken in the dark (vigil_reid.Gallery.use_light).
+_LIGHT = {"night": False, "since": None}
+_DAY_SURE = {}                 # person -> when their look last agreed with their name by day
+NIGHT_SURE_S = 600.0           # ... this recently when the lights go off: their night look may be learned by itself
+NIGHT_ALONE = 0.86             # a name in the dark while others here have not been learned in the dark: unmistakable only
+
+
+def _is_grey(frame):
+    """A night vision picture: red, green and blue are the same everywhere."""
+    s = frame[::12, ::12].astype(np.int16)
+    return bool(np.mean(s.max(axis=2) - s.min(axis=2)) < 4.0)
+
+
+def _light_tick(frame, now=None):
+    """Follow the camera into and out of night vision (2 s of the new light, not one odd picture)."""
+    now = time.time() if now is None else now
+    if frame is None or _VR is None or not hasattr(_VR.GALLERY, "use_light"):
+        return
+    if _is_grey(frame) == _LIGHT["night"]:
+        _LIGHT["since"] = None
+        return
+    if _LIGHT["since"] is None:
+        _LIGHT["since"] = now
+    if now - _LIGHT["since"] < 2.0 or not _VR.GALLERY.use_light(not _LIGHT["night"]):
+        return
+    _LIGHT.update(night=not _LIGHT["night"], since=None)
+    _trk_fp.clear()
+    _trk_fp_t.clear()
+    _evidence.clear()
+    for v in _EN["fp"].values():                     # being introduced right now: one kind of light only
+        del v[:]
+    if _V8 is not None:
+        _V8.night = _LIGHT["night"]
+    print("[REID] %s: comparing with %s looks of %d people" % (
+        "night vision" if _LIGHT["night"] else "daylight", "night" if _LIGHT["night"] else "day",
+        len(_VR.GALLERY.vecs)), flush=True)
+
+
+def _light_ok():
+    """Looks are taken only while the light is certain."""
+    return _LIGHT["since"] is None
+
+
+def _night_strangers():
+    """Family members VIGIL has no night look of."""
+    if not _LIGHT["night"] or _VR is None:
+        return []
+    return [p for p in _named_ids() if p in _signatures and not len(_VR.GALLERY.vecs.get(p, ()))]
+
+
+def _may_learn_look(pid, tid):
+    """May this look be remembered for them without anyone being asked? The first ones in the dark only from someone
+    VIGIL was sure of just before the lights went off, or whom a person in the app named."""
+    if not _LIGHT["night"] or len(_VR.GALLERY.vecs.get(pid, ())) or pid not in _named_ids():
+        return True
+    return (tid is not None and _V8_VER.get(tid) == pid) or time.time() - _DAY_SURE.get(pid, 0.0) < NIGHT_SURE_S
+
+
 def _fp_for(pairs, frame):
     """Fingerprints for (track id, keypoints) pairs; remembers them per track."""
-    if _VR is None or frame is None or not pairs:
+    if _VR is None or frame is None or not pairs or not _light_ok():
         return {}
     crops, owners = [], []
     for t, k in pairs:
@@ -1288,6 +1347,10 @@ def _reid6_decide(tid, ev, used):
             ev["fpbest"] = _VR.GALLERY.last_best
             if d is None and _VR.GALLERY.last_kind in ("flat", "none"):
                 ev["nobody"] = ev.get("nobody", 0) + 1
+            _ns = _night_strangers()                         # NIGHT_LOOKS_V1
+            if _ns and (d is None or d == "?" or (_VR.GALLERY.last_best or 0.0) < NIGHT_ALONE):
+                ev["unsure"] = ev.get("unsure", 0) + 1
+                return "?", "%d of the family not learned in the dark yet | %s" % (len(_ns), txt)
             if d == "?":
                 top = [p for _s, p in _VR.GALLERY.last_top]
                 # STALE_DUPES_V1: a named family member against an unnamed look-alike
@@ -1317,6 +1380,8 @@ def _reid6_decide(tid, ev, used):
             # for people who have no fingerprints yet.
             excluded |= set(withfp)
             fptxt = " || " + txt
+    if _night_strangers():                                   # NIGHT_LOOKS_V1: clothes have no colour in the dark
+        return "?", "nobody learned in the dark yet"
     # REID_V62: once fingerprints are in use, clothing never names anyone.
     if _VR is not None and not _VR.EMBEDDER.failed and _VR.GALLERY.vecs:
         if not _VR.EMBEDDER.kind:
@@ -1332,6 +1397,8 @@ def _reid6_decide(tid, ev, used):
 
 def _reid6_new_ok(tid, ev):
     """REID_V61: may this track become a NEW person?"""
+    if _night_strangers():
+        return False                                 # NIGHT_LOOKS_V1: it may well be one of them
     if _VR is None or _VR.EMBEDDER.failed or not _VR.GALLERY.vecs:
         return True                                  # no fingerprints in use: old behaviour
     if not _VR.EMBEDDER.kind:
@@ -2387,6 +2454,10 @@ def vigil_track_persons(all_persons, room_id=None, frame=None, track_ids=None):
             pass
         _boxes = [_kp_box(_k) for _k in all_persons]
         try:
+            _light_tick(_current_frame)                    # NIGHT_LOOKS_V1
+        except Exception as _el:
+            print("[REID] light check error: %s" % _el, flush=True)
+        try:
             _v7_mark_crossings(_boxes, track_ids)          # IDENTITY_V7
         except Exception:
             pass
@@ -2475,7 +2546,9 @@ def vigil_track_persons(all_persons, room_id=None, frame=None, track_ids=None):
                     if _VR is not None and tid in _fps and not _TRACK_BAD.get(tid) and not _v7_hold(tid):
                         _sc = _VR.GALLERY.score(_fps[tid][None], pid)
                         _acc = _VR.GALLERY.thresholds(_VR.EMBEDDER.kind)[0]
-                        if _sc is None or _sc >= _acc:
+                        if _sc is not None and _sc >= _acc and not _LIGHT["night"]:
+                            _DAY_SURE[pid] = time.time()             # NIGHT_LOOKS_V1
+                        if (_sc is None or _sc >= _acc) and _may_learn_look(pid, tid):
                             _VR.GALLERY.add(pid, _VR.GALLERY.exclusive_rows(_fps[tid][None], pid))
                         elif _sc < _acc - 0.15 and len(_VR.GALLERY.vecs.get(pid, ())) < 10:
                             _TRACK_BAD[tid] = _TRACK_BAD.get(tid, 0) + 2   # fingerprint strongly disagrees

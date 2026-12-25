@@ -3456,7 +3456,7 @@ def get_zones():
 def save_zones():
     body = request.get_json() or {}
     out = []
-    for z in (body.get("zones") or [])[:6]:
+    for z in (body.get("zones") or [])[:12]:
         try:
             x1, y1, x2, y2 = (float(z[k]) for k in ("x1", "y1", "x2", "y2"))
         except Exception:
@@ -3471,6 +3471,13 @@ def save_zones():
     with open(tmp, "w") as f:
         json.dump(out, f)
     os.replace(tmp, _ZONES_PATH)
+    try:                             # FURNITURE_V2: "nothing to mark in this room" is an answer too, so stop asking
+        if not out and body.get("none"):
+            open(_ZONES_PATH + ".none", "w").close()
+        elif os.path.exists(_ZONES_PATH + ".none"):
+            os.remove(_ZONES_PATH + ".none")
+    except OSError:
+        pass
     _camera_view_accepted()
     return jsonify({"status": "ok", "zones": out})
 
@@ -3518,6 +3525,27 @@ def _camera_not_moved():
         print("[CAM_MOVED] could not dismiss: %s" % e, flush=True)
 
 
+@app.route("/camera/spot", methods=["GET"])
+@require_api_key
+def camera_spot_status():
+    """CAMERA_SPOT_V1: is this a good place for the camera? Asking switches the check on for 8 seconds;
+    ?again=1 starts it from the beginning."""
+    import camera_spot as _cs
+    try:
+        for p in ([_cs.RESET] if request.args.get("again") else []) + [_cs.WANT]:
+            with open(p, "a"):
+                os.utime(p, None)
+        with open(_cs.OUT) as f:
+            d = json.load(f)
+        if time.time() - float(d.get("at") or 0) < 6 and not request.args.get("again"):
+            return jsonify(dict(d, status="ok"))
+    except Exception:
+        pass
+    return jsonify({"status": "ok", "state": "wait", "headline": "Waiting for the camera's picture",
+                    "detail": "This can take a few seconds. If it stays like this, check that the camera has power.",
+                    "checks": [], "progress": 0.0, "night": False})
+
+
 @app.route("/camera/setup-status", methods=["GET"])
 @require_api_key
 def camera_setup_status():
@@ -3549,7 +3577,7 @@ def camera_setup_status():
         except OSError:
             pass
     return jsonify({"status": "ok",
-                    "needs_zones": len(zones) == 0 and live,
+                    "needs_zones": len(zones) == 0 and live and not os.path.exists(_ZONES_PATH + ".none"),
                     "camera_live": live,
                     "camera_moved": bool(moved),
                     "moved_at": (moved or {}).get("at"),

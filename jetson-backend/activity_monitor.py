@@ -43,6 +43,7 @@ def smoothed_person_count(raw_count, window=5):
 VIGIL Camera Pipeline v3 - Camera-First MVP
 Works with RTSP camera or USB webcam (--source 0 for testing)
 """
+import copy
 import argparse, json, os, sys, time
 try:                                    # LOG_FLUSH_V1: under systemd, print lines reach the journal at once
     sys.stdout.reconfigure(line_buffering=True)
@@ -875,6 +876,10 @@ class FallDetector:
         # LAB_1224_V1
         self.born = 0.0                       # when this person started being followed without a break
         self.last_t = 0.0                     # last frame they were seen in
+        self.first_t = 0.0                    # FALL_FOLLOW_V1: first frame of the tracker number this began with
+        self.bed_y = None                     # BED_FALL_V1: how high in the picture they rest on the bed or couch
+        self.bed_t = 0.0
+        self.company = 0                      # FALL_FOLLOW_V1: how many people were in view in that frame
         self.down_now = False                 # clearly down, off the bed and couch, in that frame
         self.drop_now = False                 # NIGHT_LAB_V1: hips dropping fast in that frame, off the bed and couch
         self.at_side = False                  # ... and close to the left or right edge: may simply have walked out
@@ -1186,6 +1191,18 @@ class FallDetector:
                     aspect, ("%.0f" % ang) if ang is not None else "NA",
                     dt, in_zone, self.state))
             return False
+
+        # BED_FALL_V1: resting on the bed, then lying clearly lower and off it: they fell out. This used to wait for
+        # the 60 s on-the-floor rule, because only someone who had been upright could "fall".
+        if self.state == "resting":
+            if in_zone:
+                self.bed_y = self.cy if self.bed_y is None or now - self.bed_t > 5.0 else 0.8 * self.bed_y + 0.2 * self.cy
+                self.bed_t = now
+            elif (down and self.bed_y is not None and now - self.bed_t <= 5.0
+                    and self.cy - self.bed_y >= max(0.2 * self.span, 0.05 * float(frame_shape[0]) if frame_shape is not None else 0.0)):
+                self.state, self.down_since, self.soft, self.bed_y = "falling", now, [0, 0], None
+                self.reason = "fell off the bed or couch"
+                return False
 
         if self.state == "falling":
             # Furniture is judged at the moment of going down. A fall that
@@ -1571,27 +1588,102 @@ def _fall_to_send(fd, kp, shape, now):
     return False
 
 
+# FALL_FOLLOW_V1: the tracker often gives a falling person a new number, because their shape changes so fast. With
+# one person in view the solo detector carried on regardless; with two, the new number started from nothing and the
+# fall was missed. (Public clips with a second person beside them: 31 of 68 falls before.) Now a new number that
+# appears where someone was lost a moment ago IS that person.
+FOLLOW_S = 5.0               # how long someone lost is waited for; someone going down for FALL_LOST_KEEP_S
+FOLLOW_YOUNG_S = 3.0         # a new number may be recognised this long after it appeared
+FOLLOW_OVERLAP_S = 1.5       # the old and the new number are often both there for a moment
+FOLLOW_NEAR = 0.8            # of the body's length
+
+
+def _kp_place(kp):
+    pts = kp[kp[:, 2] >= CONF_THRESHOLD]
+    if len(pts) < 4:
+        return None
+    x1, x2, y1, y2 = (float(v) for v in (pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max()))
+    return (x1 + x2) / 2.0, (y1 + y2) / 2.0, max(x2 - x1, y2 - y1)
+
+
+def _near(fd, place, reach=FOLLOW_NEAR):
+    return (fd is not None and fd.cx is not None and place is not None and
+            float(np.hypot(fd.cx - place[0], fd.cy - place[1])) <= reach * max(fd.span, 0.6 * place[2]))
+
+
+def _going_down(fd):
+    return fd.state in ("falling", "fallen") or fd.down_now or fd.drop_now
+
+
+def _was_going_down_here(kp, now):
+    """Someone was seen going down at this spot a moment ago, so an unsure shape here is most likely them."""
+    place = _kp_place(kp)
+    return any(d is not None and _going_down(d) and now - d.last_t <= FALL_LOST_KEEP_S and _near(d, place)
+               for d in [_FALL_SOLO[0]] + list(_FALL_BY_TID.values()))
+
+
+def _fall_follow(persons, tids, now):
+    """The number to use for each person: their tracker number, after moving the memory of someone just lost here
+    to a new number, or the lost person's number for a shape the tracker gave none."""
+    out = [tids[i] if tids and i < len(tids) else None for i in range(len(persons))]
+    here = set(t for t in out if t is not None)
+    for i, kp in enumerate(persons):
+        fd = _FALL_BY_TID.get(out[i]) if out[i] is not None else None
+        if fd is not None and now - fd.first_t > FOLLOW_YOUNG_S:
+            continue
+        place, best = _kp_place(kp), None
+        for k, o in _FALL_BY_TID.items():
+            if k in here or o is fd or o.cx is None or not o.last_t or (fd is not None and (
+                    o.first_t >= fd.first_t or fd.first_t < o.last_t - FOLLOW_OVERLAP_S)):
+                continue
+            if now - o.last_t > (FALL_LOST_KEEP_S if _going_down(o) else FOLLOW_S) or not _near(o, place):
+                continue
+            d = float(np.hypot(o.cx - place[0], o.cy - place[1]))
+            if best is None or d < best[0]:
+                best = (d, k)
+        if best is None:
+            continue
+        k = best[1]
+        if out[i] is None:
+            out[i] = k
+        else:
+            _FALL_BY_TID[out[i]] = _FALL_BY_TID.pop(k)
+            if k in _REPLAY_BY_TID:
+                _REPLAY_BY_TID[out[i]] = _REPLAY_BY_TID.pop(k)
+            _TID_SEEN.pop(k, None)
+        here.add(out[i])
+    return out
+
+
 def _fall_per_person(persons, tids, shape, client):
     """Run a fall detector for every tracked person. Returns True if an alert was sent."""
     now = time.time()
     sent = False
+    tids = _fall_follow(persons, tids, now)          # FALL_FOLLOW_V1
     # FALL_V45: with one real person in view, one detector follows them even
     # when the tracker changes their id mid-fall.
     try:
         _nr = int(getattr(select_all_persons_tracked, "_n_real", len(persons)))
     except Exception:
         _nr = len(persons)
-    if persons and (_nr == 1 or (_nr == 0 and len(persons) == 1)):   # FALL_V46
+    _one = 0
+    if _nr == 0 and persons and _FALL_SOLO[0] is not None and now - _FALL_SOLO[1] <= FALL_LOST_KEEP_S:
+        # FALL_FOLLOW_V1: with only faint shapes in view, follow the one where the person was. Clothes on a hook
+        # used to take over for a moment, looked upright, and the fall was forgotten.
+        _one = next((i for i, k in enumerate(persons) if _near(_FALL_SOLO[0], _kp_place(k), 1.2)), None)
+    if persons and _one is not None and (_nr == 1 or (_nr == 0 and (len(persons) == 1 or _FALL_SOLO[0] is not None))):   # FALL_V46
         # LAB_1224_V1: someone last seen going down is remembered for longer than someone who walked out.
         # NIGHT_LAB_V1: so is anyone lost in the middle of the picture: found again lying on the floor, they
         # fell while the camera could not see them. Only someone lost at the side may have left the room.
         _keep = FALL_LOST_KEEP_S if _FALL_SOLO[0] is not None and (
             _FALL_SOLO[0].state == "falling" or not _FALL_SOLO[0].at_side) else 5.0
         if _FALL_SOLO[0] is None or now - _FALL_SOLO[1] > _keep:
-            _FALL_SOLO[0] = FallDetector()
+            # FALL_FOLLOW_V1: someone who was one of two people a moment ago keeps what is known about them
+            _kn = _FALL_BY_TID.get(tids[_one]) if tids[_one] is not None else None
+            _FALL_SOLO[0] = copy.deepcopy(_kn) if _kn is not None and now - _kn.last_t <= FOLLOW_S else FallDetector()
             _FALL_SOLO[0].born = now
         _FALL_SOLO[1] = now
-        if _fall_to_send(_FALL_SOLO[0], persons[0], shape, now):
+        if _fall_to_send(_FALL_SOLO[0], persons[_one], shape, now):
             _FALL_LAST_ALERT[0] = now
             _fd = _FALL_SOLO[0]
             _fall_episode_open(_fd, now)
@@ -1599,7 +1691,7 @@ def _fall_per_person(persons, tids, shape, client):
                   flush=True)
             client.alert_fall(_fd.hip_drop_pct, _fd.torso_angle, message=_fall_message(_fd))
             try:
-                _t0 = tids[0] if (tids and tids[0] is not None) else "main"
+                _t0 = tids[_one] if (tids and tids[_one] is not None) else "main"
                 _frames = [f for f in list(_REPLAY_BY_TID.get(_t0, [])) if f[0] >= now - 30]
                 client._post("/alert/fall/replay", {"frames": _frames})
             except Exception:
@@ -1627,6 +1719,8 @@ def _fall_per_person(persons, tids, shape, client):
         fd = _FALL_BY_TID.get(tid)
         if fd is None:
             fd = _FALL_BY_TID[tid] = FallDetector()
+            fd.first_t = now
+        fd.company = _nr
         if _fall_to_send(fd, kp, shape, now):
             _FALL_LAST_ALERT[0] = now
             _fall_episode_open(fd, now)
@@ -1654,14 +1748,32 @@ def _fall_lost_tick(now, shape, client):
     """Every frame, also with nobody in view: the one person here was last seen going down, and has not been
     seen since. Returns True if an alert was sent."""
     fd = _FALL_SOLO[0]
+    if _FALL_BY_TID and any(d.company >= 2 for d in _FALL_BY_TID.values()):
+        # FALL_FOLLOW_V1: two people were in view and the one going down was lost while the other is still there
+        _nr = int(getattr(select_all_persons_tracked, "_n_real", 0))
+        for d in list(_FALL_BY_TID.values()):
+            if d.company < 2 or _nr >= d.company or d.state != "falling" or not d.down_now or d.at_side:
+                continue
+            if not max(FALL_LOST_S, d.hold_needed()) <= now - d.last_t <= FALL_LOST_KEEP_S:
+                continue
+            d.state = "fallen"                           # once per fall
+            if now - _FALL_LAST_ALERT[0] <= FALL_COOLDOWN_SEC or _fall_episode_blocks(d, now, shape):
+                continue
+            return _fall_lost_send(d, now, now - d.last_t, client)
     if fd is None or fd.state == "fallen" or not (fd.state == "falling" and fd.down_now or fd.drop_now):
         return False
-    gone = now - max([_FALL_SOLO[1]] + list(_TID_SEEN.values()))
+    # FALL_FOLLOW_V1: only real people count as "still seen"; clothes on a hook used to hold this alert back
+    gone = now - max([_FALL_SOLO[1]] + [t for i, t in _TID_SEEN.items()
+                                        if i not in _FALL_BY_TID or _FALL_BY_TID[i].company >= 1])
     if gone < max(FALL_LOST_S, fd.hold_needed() if fd.soft[1] else 0.0) or gone > FALL_LOST_KEEP_S:
         return False
     fd.state = "fallen"                                  # once per fall
     if now - _FALL_LAST_ALERT[0] <= FALL_COOLDOWN_SEC or _fall_episode_blocks(fd, now, shape):
         return False
+    return _fall_lost_send(fd, now, gone, client)
+
+
+def _fall_lost_send(fd, now, gone, client):
     _FALL_LAST_ALERT[0] = now
     _fall_episode_open(fd, now)
     print("[FALL] track=solo went down and has been out of view for %.0f s" % gone, flush=True)
@@ -1846,13 +1958,18 @@ def select_all_persons_tracked(result, conf_threshold=0.4):
     select_all_persons_tracked._n_real = 0
     for i, kp_data in enumerate(result.keypoints.data):
         kp = kp_data.cpu().numpy()
+        _unsure = False
         if np.sum(kp[:, 2] >= conf_threshold) < 6:
             continue
         # Drop low-confidence phantom boxes (furniture, reflections, shadows).
         # Observed 0.20 / 0.11 detections were spawning identities.
         if boxes is not None and getattr(boxes, "conf", None) is not None and i < len(boxes.conf):
             if float(boxes.conf[i]) < 0.5:
-                continue
+                # FALL_FOLLOW_V1: people lying down are harder to recognise. Where someone was just seen going
+                # down, a less sure shape still counts for the fall rules; it is never given a name (_is_ghost).
+                if float(boxes.conf[i]) < 0.2 or not _was_going_down_here(kp, time.time()):
+                    continue
+                _unsure = True
         if boxes is not None and i < len(boxes.xyxy):
             b = boxes.xyxy[i]
             area = (b[2]-b[0]).item() * (b[3]-b[1]).item()
@@ -1882,7 +1999,7 @@ def select_all_persons_tracked(result, conf_threshold=0.4):
             _w = result.orig_shape[1]
         except Exception:
             _w = 1920
-        _g = _is_ghost(_c, tid, kp, _w)
+        _g = _is_ghost(_c, tid, kp, _w) or _unsure
         if _g:
             _ghost_idx.add(i)
         out.append((kp, area, tid, _g))
@@ -2245,6 +2362,11 @@ def main():
                     # Encode the live-stream frame every 2nd iteration. The
                     # MJPEG view stays smooth and ~20 ms per frame is recovered.
                     _live_update(results, frame.shape)   # LIVE_SMOOTH_V1
+                    try:                                 # CAMERA_SPOT_V1: only while the app's setup screen is open
+                        import camera_spot
+                        camera_spot.tick(frame, results)
+                    except Exception as _se:
+                        print("[SPOT] %s" % _se, flush=True)
                     if _PF["sk"] % 2 == 0 and not _LIVE["want_t"]:   # LIVE_VIDEO_V1; the live view covers it while watched
                         annotated_frame = _vigil_annotate(results, frame)
                         cv2.imwrite('/dev/shm/vigil_latest.jpg', annotated_frame,

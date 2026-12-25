@@ -2,7 +2,12 @@
 """SWITCH_MODEL_V1: try a better pose model on this Jetson and keep it only if it is really better here.
 
     python3 ~/VIGIL/tools/switch_model.py            # YOLO11 m: build, test, switch, watch (about an hour, nobody on camera)
+    python3 ~/VIGIL/tools/switch_model.py --pause-camera   # the same, but the camera is OFF while step 1 builds
     python3 ~/VIGIL/tools/switch_model.py --undo     # back to the usual model
+
+BUILD_PAUSE_V1: building needs more memory than an 8 GB Jetson has left beside the running camera. The build still
+works ("Skipping tactic ... due to insufficient memory"), but the result can be slower. --pause-camera gives it all
+the memory. Falls are NOT watched for during that step (5 to 15 minutes): use it only while someone is with them.
 
 1. Builds the fast (TensorRT) version of the model. The camera keeps running.
 2. Checks that the camera's own Python can run it.
@@ -14,6 +19,7 @@ The camera program also goes back to the usual model by itself if this one ever 
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -28,6 +34,7 @@ LOG = os.path.join(BASE, "camera.log")
 SERVICE = "vigil-camera.service"
 WATCH_S = 600
 MIN_FREE_MB = 400
+PAUSE_MAX_S = 2700
 
 
 def say(*a):
@@ -106,6 +113,45 @@ def back(why):
     return 1
 
 
+def build(stem, pause):
+    """Step 1. With pause, the camera is off meanwhile, and comes back whatever happens: at the end of this step,
+    or by a timer of the system itself if this program or the connection dies."""
+    engine = os.path.join(BASE, stem + ".engine")
+    todo = ["bash", os.path.join(HERE, "export_engines.sh"), "--only", stem + ".pt"]
+    if not pause:
+        subprocess.call(todo)
+        return os.path.exists(engine)
+    timer = ["sudo", "systemd-run", "--quiet", "--collect", "--unit=vigil-camera-back-%d" % os.getpid(),
+             "--on-active=%d" % PAUSE_MAX_S, "systemctl", "start", SERVICE]
+    if subprocess.call(timer):
+        say("The timer that turns the camera back on could not be set, so the camera stays on.")
+        subprocess.call(todo)
+        return os.path.exists(engine)
+    old = engine + ".before"
+    say("The camera is OFF now, so falls are not seen. It comes back by itself after this step.")
+    for sig in (signal.SIGHUP, signal.SIGTERM):          # a closed window ends this step like Ctrl+C does
+        signal.signal(sig, lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        subprocess.call(["sudo", "systemctl", "stop", SERVICE])
+        if os.path.exists(engine):                       # built with too little memory: build it again
+            os.replace(engine, old)
+        try:
+            subprocess.run(todo, timeout=PAUSE_MAX_S - 300)
+        except subprocess.TimeoutExpired:
+            say("Building took too long and was stopped.")
+    finally:
+        if os.path.exists(old):
+            if os.path.exists(engine):
+                os.remove(old)
+            else:
+                os.replace(old, engine)
+        if subprocess.call(["sudo", "systemctl", "start", SERVICE]):
+            say("\nTHE CAMERA IS STILL OFF. Run this on the Jetson now:  sudo systemctl start %s" % SERVICE)
+        else:
+            say("The camera is back on.")
+    return os.path.exists(engine)
+
+
 def main():
     if "--undo" in sys.argv:
         return 0 if back("you asked for it") else 0
@@ -124,8 +170,7 @@ def main():
     threading.Thread(target=awake, daemon=True).start()
 
     say("\n== 1 of 4: the fast version of %s" % stem)
-    subprocess.call(["bash", os.path.join(HERE, "export_engines.sh"), "--only", stem + ".pt"])
-    if not os.path.exists(engine):
+    if not build(stem, "--pause-camera" in sys.argv):
         say("\nIt could not be built (see above). Nothing was changed: the camera runs as before.")
         return 1
 

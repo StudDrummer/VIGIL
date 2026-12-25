@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (30)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (31)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -359,7 +359,8 @@ const INSIGHTS_CACHE:Record<string,any>={};   // INSIGHTS_FAST_V1
 // LIVE_SMOOTH_V1: live frames go straight to the picture, not through the
 // whole screen's state, so 10 frames a second never slows the app down.
 type LiveSub=(f:string)=>void;
-const LIVE={cur:null as string|null,subs:new Set<LiveSub>()};
+type LiveBus={cur:string|null;subs:Set<LiveSub>};
+const LIVE:LiveBus={cur:null,subs:new Set<LiveSub>()};
 function livePush(f:string){LIVE.cur=f;LIVE.subs.forEach(fn=>{try{fn(f);}catch(_e){}});}
 // LIVE_BOTH_V1: the newest frame of each view, kept per camera, so switching view or
 // camera shows a picture at once while the stream catches up.
@@ -368,8 +369,8 @@ const liveLast=(site:string)=>(LIVE_LAST[site]=LIVE_LAST[site]||{v:null,s:null})
 
 // Two pictures stacked: the next frame decodes underneath and only comes to
 // the front once it is ready, so the feed never blinks between frames.
-function LiveImage({style,resizeMode}:{style:any;resizeMode:'cover'|'contain'}){
-  const [ly,setLy]=useState<{a:string|null;b:string|null;front:'a'|'b'}>({a:LIVE.cur,b:null,front:'a'});
+function LiveImage({style,resizeMode,bus=LIVE}:{style:any;resizeMode:'cover'|'contain';bus?:LiveBus}){
+  const [ly,setLy]=useState<{a:string|null;b:string|null;front:'a'|'b'}>({a:bus.cur,b:null,front:'a'});
   const lyRef=useRef(ly); lyRef.current=ly;
   const busy=useRef(0); const pending=useRef<string|null>(null);
   const load=useCallback((f:string)=>{
@@ -377,7 +378,7 @@ function LiveImage({style,resizeMode}:{style:any;resizeMode:'cover'|'contain'}){
     busy.current=Date.now();
     setLy(l=>l.front==='a'?{...l,b:f}:{...l,a:f});
   },[]);
-  useEffect(()=>{LIVE.subs.add(load);return()=>{LIVE.subs.delete(load);};},[load]);
+  useEffect(()=>{bus.subs.add(load);return()=>{bus.subs.delete(load);};},[load,bus]);
   const settle=(which:'a'|'b',ok:boolean)=>{
     if(lyRef.current.front===which)return;
     if(ok)setLy(l=>({...l,front:which}));
@@ -4517,26 +4518,151 @@ function TabIcon({name,color,active=false}:{name:string;color:string;active?:boo
   );
 }
 
-// ROOM_SETUP_V1: draw bed and couch zones on the live picture.
+// CAMERA_SPOT_V1: a live view that says whether the camera is in a good place and what to change, then the furniture.
+// The camera's own program judges the picture and the person walking through it; the words come from there.
+type SpotCheck={id:string;title:string;ok:boolean|null;fix?:string;detail?:string};
+type Spot={state:'wait'|'moving'|'fix'|'walk'|'good'|'old'|'offline';headline:string;detail:string;checks:SpotCheck[];progress:number;night?:boolean};
+const SPOT_TIPS=['High up, about 2 metres (6 to 7 feet), such as on a shelf or wall in a corner.','Pointing across the room and slightly down, so the floor and the bed or couch are both in the picture.',
+  'Facing away from windows and bright lamps.','Fixed in place, with automatic tracking turned off in the camera\'s own app.'];
+export function CameraSetup({serverUrl,cfg,start='spot',onClose}:{serverUrl:string;cfg?:CloudCfg|null;start?:'spot'|'furniture';onClose:()=>void}){
+  const [step,setStep]=useState<'spot'|'furniture'>(start);
+  return step==='spot'?<SpotFinder serverUrl={serverUrl} cfg={cfg} onClose={onClose} onNext={()=>setStep('furniture')}/>
+    :<ZoneEditor serverUrl={serverUrl} onClose={onClose} onBack={()=>setStep('spot')}/>;
+}
+function SpotFinder({serverUrl,cfg,onClose,onNext}:{serverUrl:string;cfg?:CloudCfg|null;onClose:()=>void;onNext:()=>void}){
+  const W=SW-32, H=Math.round((SW-32)*9/16);
+  const u=serverUrl||FALLBACK_URL;
+  const [spot,setSpot]=useState<Spot>({state:'wait',headline:"Waiting for the camera's picture",detail:'This can take a few seconds.',checks:[],progress:0});
+  const [weakBox,setWeakBox]=useState(false);
+  const [tips,setTips]=useState(false);
+  const [locked,setLocked]=useState(false);
+  const [pic,setPic]=useState(false);
+  const bus=useRef<LiveBus>({cur:null,subs:new Set<LiveSub>()}).current;
+  const said=useRef('');const good=useRef(false);
+  useEffect(()=>{
+    let alive=true,fails=0,first=true;let t1:any,t2:any,t3:any;
+    let next='',shown='';
+    const judge=async()=>{
+      try{
+        const r=await AX.get(`${u}/camera/spot${first?'?again=1':''}`,{timeout:6000});
+        first=false;fails=0;
+        const d=r.data;
+        if(alive&&d?.headline){
+          const key=d.state+'|'+d.headline;
+          // the same answer twice before the words change, so they never flicker while someone reads them
+          if(key===shown||key===next||!shown){shown=key;setSpot({state:d.state,headline:d.headline,detail:d.detail||'',checks:Array.isArray(d.checks)?d.checks:[],progress:Number(d.progress)||0,night:!!d.night});}
+          next=key;
+        }
+      }catch(e:any){
+        if(!alive)return;
+        if(e?.response?.status===404){setSpot({state:'old',headline:'This camera cannot check its spot yet',detail:'It needs its next update first. You can place it with the tips below and mark the furniture now.',checks:[],progress:0});setTips(true);return;}
+        if(++fails>=3){shown='';setSpot({state:'offline',headline:'Cannot reach the camera',detail:'Check that the camera and its box have power and that this phone is online. The check carries on by itself.',checks:[],progress:0});}
+      }
+      if(alive)t1=setTimeout(judge,1000);
+    };
+    const look=async()=>{
+      try{
+        const r=await AX.get(`${u}/camera/snapshot?w=800`,{timeout:6000});
+        if(!alive)return;
+        if(r.data?.frame){setPic(true);setLocked(r.data.view==='skeleton');if(r.data.frame!==bus.cur){bus.cur=r.data.frame;bus.subs.forEach(f=>f(r.data.frame));}}
+      }catch(_e){}
+      if(alive)t2=setTimeout(look,250);
+    };
+    const wifi=async()=>{
+      try{const r=await axios.get(`${cfg!.gateway}/auth/site/${cfg!.siteId}/relay`,{timeout:8000,headers:{'X-VIGIL-Key':cfg!.token}});
+        if(alive)setWeakBox(r.data?.signal_dbm!=null&&r.data.signal_dbm<-75);}catch(_e){}
+      if(alive)t3=setTimeout(wifi,15000);
+    };
+    judge();look();if(cfg)wifi();
+    return()=>{alive=false;clearTimeout(t1);clearTimeout(t2);clearTimeout(t3);};
+  },[u,cfg?.siteId,bus]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{   // spoken with VoiceOver, because the person is looking at the camera, not at the phone
+    if(spot.state!=='wait'&&said.current!==spot.headline){said.current=spot.headline;AccessibilityInfo.announceForAccessibility?.(spot.headline);}
+    if(spot.state==='good'&&!good.current){good.current=true;haptic('success');}
+    if(spot.state==='moving'||spot.state==='fix')good.current=false;
+  },[spot.state,spot.headline]);
+  const col=spot.state==='good'?C.green:spot.state==='fix'||spot.state==='offline'?C.orange:C.sub;
+  const isGood=spot.state==='good';
+  return(<SafeAreaView style={{flex:1,backgroundColor:C.bg}}>
+    <SheetBar onClose={onClose} title="Camera spot" right={<TouchableOpacity onPress={onNext} hitSlop={12} accessibilityRole="button" accessibilityLabel="Skip to furniture"><Text style={{color:C.blue,fontSize:17}}>Skip</Text></TouchableOpacity>}/>
+    <View style={{marginHorizontal:16,width:W,height:H,borderRadius:20,borderCurve:'continuous',overflow:'hidden',backgroundColor:C.card,borderWidth:3,borderColor:isGood||spot.state==='fix'?col:'transparent'} as any}
+      accessible accessibilityLabel="Live picture from the camera">
+      {pic?<LiveImage bus={bus} style={{width:W,height:H}} resizeMode="cover"/>
+        :<View style={{flex:1,alignItems:'center',justifyContent:'center'}}><ActivityIndicator color={C.green}/></View>}
+    </View>
+    <ScrollView contentContainerStyle={{padding:16,paddingBottom:40}}>
+      <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+        {isGood&&<Check color={C.green} size={20}/>}
+        <Text style={{color:isGood?C.green:spot.state==='fix'||spot.state==='offline'?C.orange:C.text,fontSize:22,fontWeight:'700',flex:1}} accessibilityRole="header">{spot.headline}</Text>
+      </View>
+      <Text style={{color:C.sub,fontSize:16,lineHeight:22,marginTop:6}}>{spot.detail}</Text>
+      {(spot.state==='walk'||spot.state==='moving')&&(
+        <View style={{height:6,borderRadius:3,backgroundColor:C.fill,marginTop:14,overflow:'hidden'}} accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:Math.round(spot.progress*100)}}>
+          <View style={{height:6,borderRadius:3,backgroundColor:C.green,width:`${Math.round(Math.max(0,Math.min(1,spot.progress))*100)}%`}}/></View>)}
+      {locked&&<Text style={{color:C.sub,fontSize:14,lineHeight:20,marginTop:12}}>Video is locked for this camera, so you see stick figures. The check still works. To mark furniture you need the video: the owner can unlock it in Settings and lock it again afterwards.</Text>}
+      {spot.checks.length>0&&(
+        <View style={[s.settGrp,{marginHorizontal:0,marginTop:18}]}>
+          {spot.checks.map((c,i)=>(
+            <View key={c.id} accessible accessibilityLabel={`${c.title}: ${c.ok===true?'good':c.ok===false?'needs fixing. '+(c.fix||''):'not checked yet'}`}
+              style={{flexDirection:'row',alignItems:'center',paddingHorizontal:16,paddingVertical:13,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
+              <View style={{flex:1,paddingRight:12}}>
+                <Text style={{color:C.text,fontSize:15}}>{c.title}</Text>
+                {c.ok===false&&!!c.fix&&<Text style={{color:C.sub,fontSize:13,marginTop:2,lineHeight:18}}>{c.fix}</Text>}
+              </View>
+              {c.ok===true?<Check color={C.green} size={16}/>:<Text style={{color:c.ok===false?C.orange:C.muted,fontSize:14,fontWeight:c.ok===false?'700':'400'}}>{c.ok===false?'Fix':'Checking'}</Text>}
+            </View>))}
+        </View>)}
+      {weakBox&&<View style={[s.card,{marginTop:12}]}><Text style={{color:C.orange,fontSize:15,fontWeight:'700'}}>The box has weak Wi-Fi</Text>
+        <Text style={{color:C.sub,fontSize:14,lineHeight:20,marginTop:3}}>Move the small VIGIL box closer to the router. The camera can stay where it is.</Text></View>}
+      {!!spot.night&&spot.state!=='wait'&&<Text style={{color:C.sub,fontSize:14,lineHeight:20,marginTop:12}}>The camera is using night vision now. Check this spot once more in daylight, because a bright window can blind it.</Text>}
+      <TouchableOpacity onPress={onNext} accessibilityRole="button" style={[isGood?s.btnPrimary:s.btnSecondary,{marginTop:18}]}>
+        <Text style={isGood?s.btnPrimaryTxt:s.btnSecondaryTxt}>{isGood?'Next: mark the furniture':'Use this spot anyway'}</Text></TouchableOpacity>
+      <TouchableOpacity onPress={()=>setTips(t=>!t)} accessibilityRole="button" accessibilityState={{expanded:tips}} hitSlop={SLOP} style={{marginTop:16,minHeight:44,justifyContent:'center'}}>
+        <Text style={{color:C.blue,fontSize:16}}>{tips?'Hide the tips':'Where should the camera go?'}</Text></TouchableOpacity>
+      {tips&&SPOT_TIPS.map(t=>(<View key={t} style={{flexDirection:'row',marginBottom:8}}>
+        <Text style={{color:C.green,fontSize:15,lineHeight:21,width:18}}>{'\u2022'}</Text><Text style={{color:C.sub,fontSize:15,lineHeight:21,flex:1}}>{t}</Text></View>))}
+      <Text style={{color:C.muted,fontSize:13,lineHeight:18,marginTop:12}}>Falls are still watched for while you do this, so moving the camera can set off an alert. If it does, mark it as a false alarm.</Text>
+    </ScrollView>
+  </SafeAreaView>);
+}
+
+// ROOM_SETUP_V1, FURNITURE_V2: mark what people lie or rest on, on the camera's picture.
 type Zone={x1:number;y1:number;x2:number;y2:number;label?:string};
-function ZoneEditor({serverUrl,onClose}:{serverUrl:string;onClose:()=>void}){
+const FURNITURE=['Bed','Couch','Armchair','Recliner','Sofa bed','Daybed','Hospital bed','Bench'];
+const MAX_ZONES=12;
+// a fall in these places must always alert, so they cannot be marked as furniture
+export const notFurniture=(name:string)=>{
+  const n=' '+name.toLowerCase().replace(/[^a-z ]/g,' ').replace(/ +/g,' ')+' ';
+  if(/ (bed|mattress|futon|couch|sofa|cushion|cushions|recliner|armchair|chair) /.test(n))return false;
+  return / (floor|rug|rugs|carpet|mat|mats|hall|hallway|corridor|stairs|stair|step|steps|door|doorway|shower|bathtub|tub|bath|bathroom|toilet|kitchen|walkway|room|ground|entrance|entry|landing) /.test(n);
+};
+export function ZoneEditor({serverUrl,onClose,onBack}:{serverUrl:string;onClose:()=>void;onBack?:()=>void}){
   const W=SW-32, H=Math.round((SW-32)*9/16);
   const u=serverUrl||FALLBACK_URL;
   const [frame,setFrame]=useState<string|null>(null);
+  const [locked,setLocked]=useState(false);
   const [zones,setZones]=useState<Zone[]>([]);
   const [draft,setDraft]=useState<Zone|null>(null);
   const [label,setLabel]=useState('Bed');
+  const [other,setOther]=useState(false);
+  const [custom,setCustom]=useState('');
   const [msg,setMsg]=useState<string|null>(null);
   const [saving,setSaving]=useState(false);
+  const [dirty,setDirty]=useState(false);
+  const [help,setHelp]=useState(false);
   const start=useRef<{x:number;y:number}|null>(null);
-  useEffect(()=>{
+  const loadPic=useCallback(()=>{
+    setMsg(null);
     AX.get(`${u}/camera/snapshot?w=800`,{timeout:6000})
-      .then(r=>{if(r.data?.frame)setFrame(r.data.frame);else setMsg('The camera picture is not available right now.');})
-      .catch(()=>setMsg('Could not reach the camera unit.'));
+      .then(r=>{if(r.data?.frame){setFrame(r.data.frame);setLocked(r.data.view==='skeleton');}else setMsg('The camera picture is not available right now.');})
+      .catch(()=>setMsg('Could not reach the camera.'));
+  },[u]);
+  useEffect(()=>{
+    loadPic();
     AX.get(`${u}/zones`,{timeout:6000})
       .then(r=>{if(Array.isArray(r.data?.zones))setZones(r.data.zones);})
       .catch(()=>{});
-  },[u]);
+  },[u,loadPic]);
   const clamp=(v:number)=>Math.max(0,Math.min(1,v));
   const pr=useRef(PanResponder.create({
     onStartShouldSetPanResponder:()=>true,
@@ -4554,70 +4680,93 @@ function ZoneEditor({serverUrl,onClose}:{serverUrl:string;onClose:()=>void}){
     onPanResponderRelease:()=>{start.current=null;},
   })).current;
   const big=(z:Zone|null)=>!!z&&(z.x2-z.x1)>=0.03&&(z.y2-z.y1)>=0.03;
+  const huge=(z:Zone|null)=>!!z&&(z.x2-z.x1)*(z.y2-z.y1)>0.45;
+  const name=(other?custom.trim():label).slice(0,24);
+  const wrong=other&&!!name&&notFurniture(name);
+  const full=zones.length>=MAX_ZONES;
+  const ready=big(draft)&&!!name&&!wrong&&!full;
   const box=(z:Zone,key:string,col:string,dashed=false)=>(
     <View key={key} pointerEvents="none" style={{position:'absolute',left:z.x1*W,top:z.y1*H,width:(z.x2-z.x1)*W,height:(z.y2-z.y1)*H,
       borderWidth:2,borderColor:col,borderStyle:dashed?'dashed':'solid',backgroundColor:col+'33',borderRadius:6}}>
-      {!!z.label&&<Text style={{color:'#fff',fontSize:11,fontWeight:'700',backgroundColor:col,alignSelf:'flex-start',paddingHorizontal:6,paddingVertical:2,borderBottomRightRadius:6}}>{z.label}</Text>}
+      {!!z.label&&<Text numberOfLines={1} style={{color:'#000',fontSize:11,fontWeight:'700',backgroundColor:col,alignSelf:'flex-start',maxWidth:'100%',paddingHorizontal:6,paddingVertical:2,borderBottomRightRadius:6}}>{z.label}</Text>}
     </View>
   );
-  const save=async()=>{
+  const save=async(zs:Zone[],none=false):Promise<boolean>=>{
     setSaving(true); setMsg(null);
     try{
-      const r=await AX.post(`${u}/zones`,{zones},{timeout:8000});
-      if(Array.isArray(r.data?.zones))setZones(r.data.zones);
-      setMsg('Saved. VIGIL uses these zones within 5 seconds.');
-    }catch(_e){ setMsg('Could not save. Check the connection to the camera unit.'); }
+      const r=await AX.post(`${u}/zones`,none?{zones:[],none:true}:{zones:zs},{timeout:8000});
+      const got=Array.isArray(r.data?.zones)?r.data.zones:zs;
+      setZones(got);setDirty(false);haptic('success');
+      if(got.length<zs.length){setMsg(`Only ${got.length} of ${zs.length} were saved. This camera needs its next update to keep more.`);return false;}
+      return true;
+    }catch(_e){ haptic('error');setMsg('Could not save. Check the connection to the camera and try again.'); return false; }
     finally{ setSaving(false); }
   };
+  const finish=async()=>{if(await save(zones,!zones.length)){toast(zones.length?'Furniture saved':'Saved: nothing to mark here');onClose();}};
+  const close=()=>{
+    if(!dirty){onClose();return;}
+    Alert.alert('Save the furniture?','You marked something that is not saved yet.',[{text:'Save',onPress:finish},{text:"Don't save",style:'destructive',onPress:onClose},{text:'Keep editing',style:'cancel'}]);
+  };
+  const chip=(l:string,on:boolean,press:()=>void)=>(
+    <TouchableOpacity key={l} onPress={press} accessibilityRole="button" accessibilityState={{selected:on}}
+      style={{paddingHorizontal:16,minHeight:44,justifyContent:'center',borderRadius:100,borderWidth:1.5,borderColor:on?C.green:'transparent',backgroundColor:on?C.green+'22':C.fill}}>
+      <Text style={{color:on?C.green:C.text,fontSize:15,fontWeight:on?'700':'500'}}>{l}</Text>
+    </TouchableOpacity>);
   return(
     <SafeAreaView style={{flex:1,backgroundColor:C.bg}}>
-      <View style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingHorizontal:16,paddingVertical:12}}>
-        <Text style={{color:C.text,fontSize:17,fontWeight:'700'}}>Room setup</Text>
-        <TouchableOpacity onPress={onClose} hitSlop={{top:10,bottom:10,left:10,right:10}}><Text style={{color:C.green,fontSize:16,fontWeight:'700'}}>Done</Text></TouchableOpacity>
-      </View>
-      <Text style={{color:C.sub,fontSize:14,lineHeight:20,marginHorizontal:16,marginBottom:12}}>
-        Drag a box over each bed, couch and armchair. Lying down inside a box is never treated as a fall, and night bed exits are watched from the bed.
+      <SheetBar onClose={close} title="Mark the furniture" right={onBack?<TouchableOpacity onPress={onBack} hitSlop={12} accessibilityRole="button"><Text style={{color:C.blue,fontSize:17}}>Spot</Text></TouchableOpacity>:null}/>
+      <Text style={{color:C.sub,fontSize:15,lineHeight:21,marginHorizontal:16,marginBottom:12}}>
+        Drag a box over each thing people lie or rest on. Lying down there is then not treated as a fall.
       </Text>
-      <View style={{marginHorizontal:16,width:W,height:H,borderRadius:14,overflow:'hidden',backgroundColor:C.card,borderWidth:1,borderColor:C.border}}>
+      <View style={{marginHorizontal:16,width:W,height:H,borderRadius:20,overflow:'hidden',backgroundColor:C.card}}>
         {frame
           ?<Image source={{uri:`data:image/jpeg;base64,${frame}`}} style={{width:W,height:H}} resizeMode="cover"/>
-          :<View style={{flex:1,alignItems:'center',justifyContent:'center'}}><ActivityIndicator color={C.green}/></View>}
-        <View style={{position:'absolute',left:0,top:0,width:W,height:H}} {...pr.panHandlers}>
+          :<View style={{flex:1,alignItems:'center',justifyContent:'center'}}>{msg?<TouchableOpacity onPress={loadPic} hitSlop={12} accessibilityRole="button"><Text style={{color:C.blue,fontSize:16}}>Try again</Text></TouchableOpacity>:<ActivityIndicator color={C.green}/>}</View>}
+        <View accessible accessibilityLabel="Camera picture. Drag to draw a box over furniture." style={{position:'absolute',left:0,top:0,width:W,height:H}} {...pr.panHandlers}>
           {zones.map((z,i)=>box(z,'z'+i,C.green))}
-          {draft&&big(draft)&&box({...draft,label},'draft',C.orange,true)}
+          {draft&&big(draft)&&box({...draft,label:name||'?'},'draft',C.orange,true)}
         </View>
       </View>
-      <ScrollView contentContainerStyle={{padding:16,paddingBottom:40}}>
-        <View style={{flexDirection:'row',gap:8,marginBottom:12}}>
-          {['Bed','Couch','Chair'].map(l=>(
-            <TouchableOpacity key={l} onPress={()=>setLabel(l)}
-              style={{paddingHorizontal:16,paddingVertical:9,borderRadius:100,borderWidth:1.5,borderColor:label===l?C.green:C.border,backgroundColor:label===l?C.green+'22':'transparent'}}>
-              <Text style={{color:label===l?C.green:C.sub,fontWeight:'700'}}>{l}</Text>
-            </TouchableOpacity>
-          ))}
+      <KeyboardAvoidingView style={{flex:1}} behavior="padding">
+      <ScrollView contentContainerStyle={{padding:16,paddingBottom:40}} keyboardShouldPersistTaps="handled">
+        {locked&&<Text style={{color:C.orange,fontSize:14,lineHeight:20,marginBottom:12}}>Video is locked for this camera, so the furniture cannot be seen here. The owner can unlock it in Settings, mark the furniture and lock it again.</Text>}
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
+          {FURNITURE.map(l=>chip(l,!other&&label===l,()=>{setOther(false);setLabel(l);}))}
+          {chip('Something else',other,()=>setOther(true))}
         </View>
-        <TouchableOpacity disabled={!big(draft)} onPress={()=>{if(draft&&big(draft)){setZones(z=>[...z,{...draft,label}].slice(0,6));setDraft(null);}}}
-          style={[s.btnSecondary,{opacity:big(draft)?1:0.4}]}>
-          <Text style={s.btnSecondaryTxt}>{big(draft)?`Add this box as ${label}`:'Drag on the picture to draw a box'}</Text>
+        {other&&<TextInput value={custom} onChangeText={setCustom} maxLength={24} autoFocus returnKeyType="done" placeholder="Name it, such as Grandpa's futon" placeholderTextColor={C.muted} accessibilityLabel="Name of the furniture"
+          style={{color:C.text,fontSize:16,minHeight:48,paddingHorizontal:14,marginBottom:12,backgroundColor:C.fill,borderRadius:12}}/>}
+        {wrong&&<Text style={{color:C.orange,fontSize:14,lineHeight:20,marginBottom:12}}>This cannot be marked. Someone lying there may have fallen, so VIGIL must still alert you. Mark only furniture people rest on.</Text>}
+        {huge(draft)&&!wrong&&<Text style={{color:C.orange,fontSize:14,lineHeight:20,marginBottom:12}}>This box is very big. Draw it close around the furniture, because a fall on the floor inside it would not alert you.</Text>}
+        <TouchableOpacity disabled={!ready} accessibilityRole="button" accessibilityState={{disabled:!ready}} onPress={()=>{if(draft&&ready){setZones(z=>[...z,{...draft,label:name}]);setDraft(null);setDirty(true);setMsg(null);haptic('selection');}}}
+          style={[s.btnSecondary,{opacity:ready?1:0.5}]}>
+          <Text style={s.btnSecondaryTxt}>{full?`${MAX_ZONES} is the most for one room`:!big(draft)?'Drag on the picture to draw a box':!name?'Type its name above':`Add ${name}`}</Text>
         </TouchableOpacity>
         {zones.length>0&&(
           <View style={[s.settGrp,{marginHorizontal:0,marginTop:16}]}>
             {zones.map((z,i)=>(
               <View key={i} style={{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingHorizontal:16,paddingVertical:13,borderTopWidth:i?1:0,borderTopColor:C.hair}}>
-                <Text style={{color:C.text,fontSize:15}}>{z.label||'Furniture'}</Text>
-                <TouchableOpacity hitSlop={SLOP} onPress={()=>setZones(zs=>zs.filter((_x,j)=>j!==i))}><Text style={{color:C.red,fontWeight:'700'}}>Remove</Text></TouchableOpacity>
+                <Text style={{color:C.text,fontSize:15,flex:1}} numberOfLines={1}>{z.label||'Furniture'}</Text>
+                <TouchableOpacity hitSlop={SLOP} accessibilityRole="button" accessibilityLabel={`Remove ${z.label||'furniture'}`} onPress={()=>{setZones(zs=>zs.filter((_x,j)=>j!==i));setDirty(true);}}><Text style={{color:C.red,fontSize:15}}>Remove</Text></TouchableOpacity>
               </View>
             ))}
           </View>
         )}
-        <TouchableOpacity onPress={save} disabled={saving} style={[s.btnPrimary,{marginTop:18,opacity:saving?0.6:1}]}>
-          <Text style={s.btnPrimaryTxt}>{saving?'Saving...':'Save zones'}</Text>
+        <TouchableOpacity onPress={finish} disabled={saving} accessibilityRole="button" style={[s.btnPrimary,{marginTop:18,opacity:saving?0.6:1}]}>
+          <Text style={s.btnPrimaryTxt}>{saving?'Saving...':zones.length?'Save furniture':'Nothing to mark in this room'}</Text>
         </TouchableOpacity>
-        {!!msg&&<Text style={{color:C.sub,fontSize:13,textAlign:'center',marginTop:12}}>{msg}</Text>}
-        <Text style={{color:C.muted,fontSize:12,lineHeight:18,marginTop:18}}>
-          Keep the camera fixed, with automatic tracking turned off. If the camera is moved, redo this screen.
-        </Text>
+        {!!msg&&<Text style={{color:C.orange,fontSize:14,lineHeight:20,textAlign:'center',marginTop:12}}>{msg}</Text>}
+        <TouchableOpacity onPress={()=>setHelp(h=>!h)} accessibilityRole="button" accessibilityState={{expanded:help}} hitSlop={SLOP} style={{marginTop:14,minHeight:44,justifyContent:'center'}}>
+          <Text style={{color:C.blue,fontSize:16}}>{help?'Hide':'What do I need to mark?'}</Text></TouchableOpacity>
+        {help&&<>
+          <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Mark</Text>
+          <Text style={{color:C.sub,fontSize:15,lineHeight:21,marginTop:2}}>Beds, couches, recliners, armchairs, and anything else someone naps or puts their feet up on, including a mattress on the floor.</Text>
+          <Text style={{color:C.text,fontSize:15,fontWeight:'700',marginTop:12}}>Leave out</Text>
+          <Text style={{color:C.sub,fontSize:15,lineHeight:21,marginTop:2}}>Tables, desks, dining chairs, shelves, the TV and wheelchairs. They are not needed. Never mark the floor, a rug or a doorway: falls there must alert you.</Text>
+        </>}
+        <Text style={{color:C.muted,fontSize:13,lineHeight:18,marginTop:14}}>If the camera or the furniture is moved later, mark it again.</Text>
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -4764,13 +4913,13 @@ export default function App() {
   const nameRef=useRef('');
   const [isResidentFlag,setIsResidentFlag]   = useState(false);
   const [selectedPerson,setSelectedPerson]   = useState<Person|null>(null);
-  const [zoneEditor,setZoneEditor]=useState(false);
+  const [zoneEditor,setZoneEditor]=useState<false|'spot'|'furniture'>(false);   // CAMERA_SPOT_V1
   // SETUP_CHECK_V1: ask for the bed and couch areas on first use, and again
   // whenever the server notices the camera has moved.
   const [setupStatus,setSetupStatus]=useState<{needs_zones:boolean;camera_moved:boolean}|null>(null);
   const setupAsked=useRef<string>('');
   const zoneEditorRef=useRef(false);
-  useEffect(()=>{zoneEditorRef.current=zoneEditor;},[zoneEditor]);
+  useEffect(()=>{zoneEditorRef.current=!!zoneEditor;},[zoneEditor]);
   const fetchSetupStatus=useCallback(async()=>{
     try{
       const r=await AX.get(`${url()}/camera/setup-status`,{timeout:6000});
@@ -4782,14 +4931,14 @@ export default function App() {
       setupAsked.current=key;
       if(st.camera_moved){
         Alert.alert('Did the camera move?',
-          "VIGIL's view of the room has changed. Please mark the bed and couch again, so lying down there is not mistaken for a fall.",
-          [{text:'Mark them now',onPress:()=>setZoneEditor(true)},
+          "VIGIL's view of the room has changed. Check the camera's spot and mark the furniture again, so lying down there is not mistaken for a fall.",
+          [{text:'Check it now',onPress:()=>setZoneEditor('spot')},
            {text:"It didn't move",onPress:()=>{AX.post(`${url()}/camera/moved/dismiss`,{}).then(fetchSetupStatus).catch(()=>{});}},
            {text:'Later',style:'cancel'}]);
       }else{
-        Alert.alert('Mark the bed and couch',
-          'Draw a box over each bed and couch the camera can see. Then VIGIL knows lying down there is not a fall. It takes one minute.',
-          [{text:'Mark them now',onPress:()=>setZoneEditor(true)},{text:'Later',style:'cancel'}]);
+        Alert.alert('Finish setting up this camera',
+          'See if the camera is in a good spot, then mark the bed and couch so lying down there is not taken for a fall. It takes about two minutes.',
+          [{text:'Start',onPress:()=>setZoneEditor('spot')},{text:'Later',style:'cancel'}]);
       }
     }catch(_e){}
   },[]);
@@ -5765,10 +5914,10 @@ export default function App() {
       {!!cloud&&!cloud.sites.length&&<AddCameraCard cfg={cloud} onAdded={cameraAdded}/>}
 
       {setupStatus&&(setupStatus.camera_moved||setupStatus.needs_zones)&&!demoMode&&(
-        <TouchableOpacity onPress={()=>setZoneEditor(true)}
+        <TouchableOpacity accessibilityRole="button" onPress={()=>setZoneEditor('spot')}
           style={{marginHorizontal:16,marginBottom:12,padding:16,borderRadius:14,backgroundColor:C.orange+'22',borderWidth:1,borderColor:C.orange}}>
           <Text style={{color:C.text,fontSize:16,fontWeight:'700'}}>
-            {setupStatus.camera_moved?'The camera seems to have moved':'Mark the bed and couch'}
+            {setupStatus.camera_moved?'The camera seems to have moved':'Finish setting up this camera'}
           </Text>
           <Text style={{color:C.sub,fontSize:14,marginTop:4,lineHeight:20}}>
             Tap here to mark them, so lying down there is not mistaken for a fall.
@@ -6584,6 +6733,7 @@ export default function App() {
             <View style={{flex:1}}>
               <Text style={{color:C.text,fontSize:15,fontWeight:'700'}}>Introduce everyone</Text>
               <Text style={{color:C.sub,fontSize:12,marginTop:3,lineHeight:17}}>Teach VIGIL who is who, one person at a time. Do it again whenever names are often wrong.</Text>
+              {/* NIGHT_LOOKS_V1 */}<Text style={{color:C.sub,fontSize:12,marginTop:6,lineHeight:17}}>In the dark the camera sees no colors, so VIGIL learns everyone's night look separately. If it says "Not sure" with the lights off, choose the right name once and it remembers.</Text>
             </View>
             <Text style={{color:C.green,fontSize:15,fontWeight:'700'}}>Start</Text>
           </TouchableOpacity>
@@ -6656,8 +6806,11 @@ export default function App() {
         </>
       )}
       <Text style={s.secHeader}>Room setup</Text>
-      <TouchableOpacity disabled={demoMode} onPress={()=>setZoneEditor(true)} style={[s.btnPrimary,{marginHorizontal:16,opacity:demoMode?0.4:1}]}>
-        <Text style={s.btnPrimaryTxt}>Set up bed and couch zones</Text>
+      <TouchableOpacity disabled={demoMode} accessibilityRole="button" onPress={()=>setZoneEditor('spot')} style={[s.btnPrimary,{marginHorizontal:16,opacity:demoMode?0.4:1}]}>
+        <Text style={s.btnPrimaryTxt}>Check the camera's spot</Text>
+      </TouchableOpacity>
+      <TouchableOpacity disabled={demoMode} accessibilityRole="button" onPress={()=>setZoneEditor('furniture')} style={[s.btnSecondary,{marginHorizontal:16,marginTop:10,opacity:demoMode?0.4:1}]}>
+        <Text style={s.btnSecondaryTxt}>Mark the furniture</Text>
       </TouchableOpacity>
       <Text style={{color:C.muted,fontSize:12,marginHorizontal:16,marginTop:8,lineHeight:18}}>Do this once when the camera is installed, and again if it is moved.</Text>
       <Text style={s.secHeader}>Alerts</Text>
@@ -7073,8 +7226,8 @@ export default function App() {
         </KeyboardAvoidingView>
       </Modal>
 
-      <Modal visible={zoneEditor} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setZoneEditor(false)}>
-        {zoneEditor&&<ZoneEditor serverUrl={urlRef.current} onClose={()=>{setZoneEditor(false);setupAsked.current='';setTimeout(()=>fetchSetupStatus(),800);}}/>}
+      <Modal visible={!!zoneEditor} animationType="slide" presentationStyle="fullScreen" onRequestClose={()=>setZoneEditor(false)}>
+        {zoneEditor&&<CameraSetup start={zoneEditor} cfg={cloud} serverUrl={urlRef.current} onClose={()=>{setZoneEditor(false);setupAsked.current='';setTimeout(()=>fetchSetupStatus(),800);}}/>}
       </Modal>
 
       {/* Person detail screen */}
