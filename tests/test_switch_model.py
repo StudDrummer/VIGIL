@@ -112,5 +112,8 @@ for name, env in (("cannot be built", {"NOBUILD": "1"}), ("cannot be run by the 
     check(name + ": the camera is never touched", not c and n == 0, (c, n, o))
 c, n, o = tool(LIVE_FPS="5.2")
 check("slow on the live camera: put back by itself", not c and n == 2 and "Put the usual model" in o, (c, n, o))
+P2 = os.path.join(TMP, "quick.starts")
+seen = [am._too_many_starts(now=5000.6 + 0.01 * i, path=P2) for i in range(4)]
+check("starts within the same second all count (START_TIMES_V1)", seen == [False] * 3 + [True], seen)
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)

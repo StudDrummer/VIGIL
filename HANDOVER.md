@@ -23,6 +23,10 @@ night, identity_lab, pose_compare. Their results decide the next pipeline work.
   took over the memory or held back "went down and disappeared"; someone falling out of bed waited for the 60 s rule; shapes on
   the floor below 0.5 certainty were dropped. The owner's 43 lab clips: unchanged for all five models.
   CAREFUL: the rules were improved on these same clips, so expect less in a new home. "Two people" is made from two videos.
+- YOLO11m on the same 160 clips is NOT better than today's YOLOv8n (61 of 68 falls at 6 pictures/s, against 62 at 5 and 64 at 10;
+  two people 59 against 62; ordinary alerts 8 against 8; the rules were tuned with YOLOv8n), although it
+  won on the owner's 43 lab clips (25 against 24 of 25). It also needs more memory and time. Decision: stay on YOLOv8n.
+- START_TIMES_V1: test_switch_model.py failed at random, because restart times were rounded into the future.
 - FALL_V5_CLOUD_V1: cloud cameras run the newest fall rules by default. One home: `vigilctl.py edit-camera ID --new-falls off`.
 - NIGHT_LOOKS_V1 (vigil_reid.py, person_hook.py, vigil_identity.py, tests/test_night_looks.py): looks in night vision are kept and
   compared separately from daytime looks; a stranger must score much closer at night. Not tried on a live night camera yet.

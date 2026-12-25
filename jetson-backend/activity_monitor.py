@@ -2213,10 +2213,10 @@ def _too_many_starts(now=None, path=None):
             old = [float(x) for x in f.read().split()]
     except (OSError, ValueError):
         old = []
-    old = [t for t in old if 0 <= now - t < MODEL_STARTS_S] + [now]
+    old = [t for t in old if -1 <= now - t < MODEL_STARTS_S] + [now]
     try:
         with open(path, "w") as f:
-            f.write(" ".join("%.0f" % t for t in old[-20:]))
+            f.write(" ".join("%.3f" % t for t in old[-20:]))   # START_TIMES_V1: rounded up, a start lay in the future and was not counted
     except OSError:
         pass
     return len(old) >= MODEL_STARTS
