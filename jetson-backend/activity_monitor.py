@@ -818,6 +818,16 @@ def _live_start():
         _LIVE["thread"].start()
 
 
+SEAT_REASON = "dropped onto the floor and stayed sitting"
+# SEAT_SLIDE_V1: say what was seen, so the family knows it may be someone who sat down on purpose
+# (no word "floor" here: the phone and e-mail alerts turn that word into "on the floor for over a minute")
+SEAT_MESSAGE = "Someone went down quickly and is still sitting there"
+
+
+def _fall_message(fd):
+    return SEAT_MESSAGE if fd.reason == SEAT_REASON else "Fall detected by camera"
+
+
 class FallDetector:
     """FALL_DETECTOR_V4 (v4.2) -- torso goes horizontal fast and stays down."""
 
@@ -853,6 +863,7 @@ class FallDetector:
         self.seat_since = None                # dropped fast onto the floor and stayed sitting
         self.seat_last = 0.0
         self.seat_alerted = False
+        self.stood_h = None                   # SEAT_SLIDE_V1: how tall they were when last on their feet
         self.reason = ""
         # FALL_EPISODE_V1: where this person is, and how long they have clearly been on their feet
         self.cx = self.cy = None
@@ -1057,10 +1068,16 @@ class FallDetector:
         if down and legs_up:
             down = False            # FALL_V43: bending over, still on their feet
             self.last_up_t, self.unseen = now, 0.0    # a fall is timed from the last moment on their feet
+        # SEAT_SLIDE_V1: remember how tall they are when on their feet. The history holds only seconds of
+        # pictures, so someone sliding off a chair, or 8 s after going down, had no standing height left.
+        # Nobody crosses the room without being on their feet, so it stays right for where they are.
+        if compact and legs_up and not leaning:
+            self.stood_h = h if self.stood_h is None else max(h, self.stood_h + 0.1 * (h - self.stood_h))
         # FALL_V5: what the torso angle cannot see
         top, bot = float(pts[:, 1].min()), float(pts[:, 1].max())
         hip_y = self._hip_y(kp)
         H_ref = self._standing_h(now)
+        H_seat = max(H_ref or 0.0, self.stood_h or 0.0) or None      # SEAT_SLIDE_V1: for sitting on the floor only
         flat = False
         seated_floor = False
         if H_ref and hip_y is not None and not legs_up:
@@ -1073,8 +1090,9 @@ class FallDetector:
             except Exception:
                 sw = 0.0
             flat = flat and sw >= 0.33 * h
+        if H_seat and hip_y is not None and not legs_up:
             ank = self._ankle_y(kp)
-            seated_floor = ank is not None and abs(ank - hip_y) < self.SEAT_LEVEL * H_ref and h < 0.62 * H_ref
+            seated_floor = ank is not None and abs(ank - hip_y) < self.SEAT_LEVEL * H_seat and h < 0.62 * H_seat
         if flat:
             compact = False                      # short and "upright"-angled, but lying end-on
         self.hist.append((now, hip_y, top, bot, h, bool(compact)))
@@ -1102,7 +1120,7 @@ class FallDetector:
             self.soft[0] += self._held_posture(kp, ang, aspect, H_ref)
             self.soft[1] += 1
         if seated_floor and not in_zone:
-            if self.seat_since is None and self._fast_drop(now, H_ref):
+            if self.seat_since is None and self._fast_drop(now, H_seat):
                 self.seat_since = now
             if self.seat_since is not None:
                 self.seat_last = now
@@ -1113,7 +1131,7 @@ class FallDetector:
                 and now - self.last_alert > FALL_COOLDOWN_SEC):
             self.seat_alerted = True
             self.last_alert = now
-            self.reason = "dropped onto the floor and stayed sitting"
+            self.reason = SEAT_REASON
             return True
         if down and not in_zone:
             if self.floor_since is None:
@@ -1123,7 +1141,7 @@ class FallDetector:
             self.floor_since = None          # brief lost points do not restart the clock
             self.floor_alerted = False
 
-        if compact and H_ref and h >= 0.8 * H_ref:
+        if compact and H_seat and h >= 0.8 * H_seat:
             self.seat_since = None               # back on their feet
             self.seat_alerted = False
         if compact:
@@ -1557,7 +1575,7 @@ def _fall_per_person(persons, tids, shape, client):
             _fall_episode_open(_fd, now)
             print(f"[FALL] track=solo hip={_fd.hip_drop_pct:.2f} torso={_fd.torso_angle:.0f} aspect={_fd.aspect:.2f}",
                   flush=True)
-            client.alert_fall(_fd.hip_drop_pct, _fd.torso_angle)
+            client.alert_fall(_fd.hip_drop_pct, _fd.torso_angle, message=_fall_message(_fd))
             try:
                 _t0 = tids[0] if (tids and tids[0] is not None) else "main"
                 _frames = [f for f in list(_REPLAY_BY_TID.get(_t0, [])) if f[0] >= now - 30]
@@ -1592,7 +1610,7 @@ def _fall_per_person(persons, tids, shape, client):
             _FALL_LAST_ALERT[0] = now
             _fall_episode_open(fd, now)
             print(f"[FALL] track={tid} hip={fd.hip_drop_pct:.2f} torso={fd.torso_angle:.0f} aspect={fd.aspect:.2f}", flush=True)
-            client.alert_fall(fd.hip_drop_pct, fd.torso_angle)
+            client.alert_fall(fd.hip_drop_pct, fd.torso_angle, message=_fall_message(fd))
             try:
                 frames = [f for f in list(_REPLAY_BY_TID.get(tid, [])) if f[0] >= now - 30]
                 client._post("/alert/fall/replay", {"frames": frames})

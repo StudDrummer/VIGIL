@@ -3149,6 +3149,19 @@ def send_push(title, message, priority="default", tags=""):
 _PUSH_LAST = {"phones": None}
 
 
+def _fall_push_text(payload, default):
+    """What the phone says for a fall. SEAT_SLIDE_V1: someone who went down quickly and is still sitting may have
+    slid off a chair, or sat down on purpose; the alert says so, and stays as urgent as any other fall."""
+    said = str(payload or "").lower()
+    if "floor" in said:
+        return ("VIGIL: person on the floor", "Someone has been on the floor for over a minute. Check on them now.",
+                "urgent", "rotating_light")
+    if "still sitting there" in said:
+        return ("VIGIL: possible fall", "Someone went down quickly and is still sitting there. Check on them now. "
+                "They may have sat down on purpose.", "urgent", "rotating_light")
+    return default
+
+
 def _push_loop():
     import time as _t
     last = None
@@ -3181,10 +3194,8 @@ def _push_loop():
                     if "TEST" in str(r["payload"] or "").upper():
                         continue           # end-to-end test alerts
                     t = _PUSH_TEXT.get(r["alert_type"])
-                    if t and r["alert_type"] == "fall" and "floor" in str(r["payload"] or "").lower():
-                        t = ("VIGIL: person on the floor",
-                             "Someone has been on the floor for over a minute. Check on them now.",
-                             "urgent", "rotating_light")
+                    if t and r["alert_type"] == "fall":
+                        t = _fall_push_text(r["payload"], t)
                     if t and os.environ.get("VIGIL_BED_EXIT_ALWAYS") == "1" and r["alert_type"] in ("bed_exit", "bed_sitting"):
                         t = (t[0].replace(" at night", "").replace(" during the night", ""),
                              t[1].replace(" during the night", ""), "high", t[3])

@@ -49,8 +49,16 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
 - fall_lab.py --redo repeats only the trials that went wrong. Not yet repeated live.
 - CLEAR_UNNAMED_V1: Settings, Camera, People: "Not named yet" with Clear and Undo; POST /persons/unnamed/clear.
 - NOT_WATCHING_V1: Today said "Watching. No one in view" while the camera program was frozen; now "Not watching right now".
-- Open: sitting down fast on the floor and staying 15 s still alerts on purpose (the owner decides). The Tapo camera password was
-  in old camera logs on the Jetson and in lab files: to be changed.
+- The repeat (--redo) that evening: 3 of 3 falls caught live, no duplicates. The name was never shown in the dark (0% right, 0% wrong).
+- SEAT_SLIDE_V1, decided: dropping quickly to the floor and staying sitting 15 s KEEPS alerting. Why: on the lab recordings the
+  hips went down faster when sitting on purpose than when sliding off the chair, so speed cannot tell them apart; and when a slide
+  ends sitting upright, no other rule catches it. A longer wait is not free either: see docs/MODEL_RESEARCH.md.
+  Bug found while deciding: at the live speed (about 11 pictures a second) the standing height was forgotten after 8 s, so the 15 s
+  never finished (0 of 12 simulated slides reported, now 12 of 12), nor after a long time in a chair. Stress test: 1,786 of 1,800
+  falls (1,647 before), ordinary activity left alone 2,277 of 2,400 (2,345 before; all extra ones are briskly sitting on the floor on purpose).
+  The lab recordings give the same outcomes as before. The alert now says "went down quickly and is still sitting there".
+  Not yet tried live. The app's explanation is in App.tsx but not yet in a build (the owner builds last).
+- Open: the Tapo camera password was in old camera logs on the Jetson and in lab files: to be changed.
 
 ### 2026-12-24: day lab results and fixes (LAB_1224_V1)
 - Day lab, one person, 19 trials and 6 repeats: 6 of 9 falls caught, 7 of 10 ordinary activities left alone. All 25 were

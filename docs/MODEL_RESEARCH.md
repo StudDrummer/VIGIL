@@ -465,3 +465,15 @@ Hardware, cloud, low light
 - IR-specific pose accuracy numbers.
 - The JMIR Human Factors 2026 acceptance paper (page empty when fetched).
 - No public near-fall video benchmark was found.
+
+## 2026-12-24: should a quick drop that ends sitting on the floor alert? (SEAT_SLIDE_V1)
+Decision: yes, after 15 seconds, with wording that says it may have been on purpose.
+- Sitting down is a common moment to fall: 12% of 227 falls filmed in long-term care (Robinovitch 2013, Lancet).
+- Being unhurt does not mean being able to get up: 47% of 313 uninjured fallers could not after at least one fall (Tinetti 1993, JAMA).
+- Alone and unable to rise, people over 90 used their alarm in 28 of 141 falls (Fleming 2008, BMJ), so waiting for them to ask is not safe.
+- Real falls take about 0.6 s from the start of the descent to the hips landing (Choi 2015), but on our recordings sitting down on
+  purpose was as quick. Speed alone cannot separate them.
+- Against: false alerts wear families out, and one radar product waits at least 90 s. A longer wait is possible now that the
+  standing height is remembered; the pilot's count of false alarms of this kind should decide, not a guess.
+- Homes where people sit on the floor every day (common in India) will see more of these. Count them there first.
+
