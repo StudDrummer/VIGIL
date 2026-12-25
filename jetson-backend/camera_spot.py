@@ -44,6 +44,8 @@ class SpotWatch:
         self.pic = {}
         self.people = 0
         self.person_t = 0.0
+        self.passed = False       # SPOT_PACE_V1: found good; stays so until the camera moves or a problem appears
+        self.pace = 0.25          # seconds between looks: a busy cloud camera manages one a second or less
         self.odd = []             # someone is there, but too little of them to judge
 
     # -- the picture --------------------------------------------------------
@@ -75,7 +77,7 @@ class SpotWatch:
         # 956 looks at a still camera with someone moving about: never under 0.52; moved ones mostly under 0.4
         self.off = self.off + 1 if n >= 4 and same < (0.35 if anyone else 0.5) * n else 0
         if self.off >= 2:
-            self.anchor, self.off, self.moved_t, self.seen, self.odd = e, 0, now, [], []
+            self.anchor, self.off, self.moved_t, self.seen, self.odd, self.passed = e, 0, now, [], [], False
 
     @staticmethod
     def _edges(g):
@@ -122,6 +124,8 @@ class SpotWatch:
         self.last_frame = now
         if now - self.last < EVERY_S:
             return
+        if self.last:
+            self.pace += 0.1 * (min(3.0, now - self.last) - self.pace)
         self.last = now
         h, w = frame.shape[:2]
         cover = 0.0
@@ -218,8 +222,17 @@ class SpotWatch:
             across = float(np.percentile(xs, 95) - np.percentile(xs, 5)) / 0.35
             deep = (float(np.percentile(ta, 95) / max(0.05, np.percentile(ta, 5))) - 1) / 0.35
             walked = min(1.0, max(across, deep))
-        prog = min(1.0, 0.5 * min(1.0, n / float(ENOUGH)) + 0.5 * walked)
-        done = n >= ENOUGH and walked >= 0.999
+        enough = float(max(12, min(ENOUGH, int(8.0 / self.pace))))      # about 8 seconds of them, at least 12 looks
+        prog = min(1.0, 0.5 * min(1.0, n / enough) + 0.5 * walked)
+        done = n >= enough and walked >= 0.999
+        if done and not any(c["ok"] is False for c in checks):
+            self.passed = True
+        elif any(c["ok"] is False and c["id"] in ("body", "size", "level") for c in checks):
+            self.passed = False                  # what a later walk showed counts more
+        elif self.passed and not any(c["ok"] is False for c in checks):
+            done, prog = True, 1.0
+            for c in checks:
+                c["ok"] = True
         check("walk", "Someone walked through the room", True if done else None)
 
         out = {"checks": checks, "progress": round(prog, 2), "night": bool(p["night"]), "people": self.people}

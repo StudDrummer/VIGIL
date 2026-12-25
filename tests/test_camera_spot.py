@@ -62,6 +62,31 @@ def test_each_mistake_gets_its_own_advice():
         assert v["state"] == "fix" and v["headline"].startswith(want), (want, v["headline"], v["state"])
 
 
+def test_a_slow_camera_gets_its_answer_too():
+    """SPOT_PACE_V1: a busy cloud camera looks once a second or less; the check hung at 98 % there."""
+    for fps in (0.7, 1.0, 2.0, 5.0):
+        _, v = walk(secs=40, fps=fps)
+        assert v["state"] == "good", (fps, v["state"], v["headline"], v["progress"])
+    _, v = walk(secs=5, fps=1.0)
+    assert v["state"] != "good", "a few pictures are not a check"
+
+
+def test_good_stays_good_until_something_changes():
+    w, v = walk()
+    assert v["state"] == "good"
+    for i in range(400):                            # they sit down out of view and read the phone
+        w.update(ROOM, [], 1020 + i / 4.0)
+    v = w.verdict(1120)
+    assert v["state"] == "good" and all(c["ok"] for c in v["checks"]) and v["progress"] == 1.0, v
+    for i in range(4):
+        w.update((ROOM * .1).astype(np.uint8), [], 1121 + i / 4.0)
+    assert w.verdict(1122)["headline"] == "Turn on a light", "a new problem must still show"
+    w, _ = walk()
+    for i in range(8):
+        w.update(np.roll(ROOM, 200, axis=1), [], 1021 + i / 4.0)
+    assert w.verdict(1026)["state"] != "good", "the camera was moved after the check"
+
+
 def test_no_verdict_before_someone_walked():
     w = cs.SpotWatch()
     for i in range(80):

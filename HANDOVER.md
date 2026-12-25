@@ -7,7 +7,7 @@ so the next session (person or agent) can start from here instead of from memory
 Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
-## State (2026-12-25, on main, NOT shipped)
+## State (2026-12-25, shipped to stable that afternoon)
 "Fix everything on the not-perfect-yet list", app build 31. Each item has a marker in the code and a test.
 - FALL_FOLLOW_V1, BED_FALL_V1 (activity_monitor.py, tests/test_fall_follow.py). Found by replaying 160 public clips
   (GMDCSA24, MIT licence: 4 people, 3 rooms, 68 falls to the floor, 11 onto a bed, 81 ordinary) through the live camera's own
@@ -33,9 +33,11 @@ night, identity_lab, pose_compare. Their results decide the next pipeline work.
 - CAMERA_SPOT_V1 (camera_spot.py, GET /camera/spot, CameraSetup in App.tsx): the app shows the live picture, says what to change
   about the camera's place and when it is good, then marks furniture. Always skippable. Tried on the four public scenes as filmed
   and with ten deliberate mistakes each. It does not judge mounting height: walking did not reveal it reliably, so that is a tip.
+- SPOT_PACE_V1: found by running the real camera program and server on a video: the spot check hung at 98 % on a slow camera, and
+  "good" faded back to "walk" after a minute. The screens were also rendered at two phone sizes in a browser (not in the repo).
 - FURNITURE_V2: eight kinds plus a name of their own, 12 instead of 6, "nothing to mark" is an answer, floor/rug/hallway refused.
 - BUILD_PAUSE_V1: `switch_model.py --pause-camera` gives the engine build all the memory; a system timer also brings the camera back.
-- Not seen on a phone yet: the new screens (type check and jest only).
+- Not seen on a real iPhone yet: the new screens.
 
 ## State (2026-12-22)
 - Shipped 2026-12-22 evening: everything under "Evening of 2026-12-22", and BACKUP_ROOT_V1. App build 27 is on main.
