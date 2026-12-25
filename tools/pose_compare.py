@@ -70,6 +70,8 @@ def keypoint_tracks(model, path, tracker_cfg, imgsz=None):
     except Exception:
         pass
     kw = {"imgsz": imgsz} if imgsz else {}
+    if path and getattr(model, "vigil_half", False):
+        kw["half"] = True                          # the bigger models in half precision: half the memory
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -167,6 +169,41 @@ def speed(models, n=200):
     return worked
 
 
+def saved_as(model, key):
+    """Where one model's finished result is kept, and what it was measured on."""
+    import hashlib
+    d = os.path.join(BASE, "fall_probes", "compare")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "%s_%s.json" % (os.path.basename(model), hashlib.md5(json.dumps(key).encode()).hexdigest()[:8]))
+
+
+def apart(models, key, options):
+    """COMPARE_APART_V1: every model in its own process. The Jetson shares 8 GB between the camera service and
+    this tool; on 2026-12-24 a bigger model ran out and the whole comparison was lost. Now the memory is given
+    back after each model, one that does not fit costs only itself, and finished ones are not measured again."""
+    import subprocess
+    done, failed = {}, []
+    for m in models:
+        out = saved_as(m, key)
+        for attempt in (1, 2):
+            if os.path.exists(out):
+                break
+            code = subprocess.call([sys.executable, os.path.abspath(__file__), *options, "--save", out, m])
+            if not os.path.exists(out):
+                print("%s stopped (code %s)%s\n" % (m, code, ", trying once more" if attempt == 1 else ""), flush=True)
+                if attempt == 1:
+                    time.sleep(float(os.environ.get("VIGIL_COMPARE_WAIT_S", "20")))
+        if os.path.exists(out):
+            with open(out) as f:
+                done[m] = json.load(f)
+            print("%s: measured\n" % os.path.basename(m), flush=True)
+        else:
+            failed.append(m)
+    if failed:
+        print("Could not run here (most likely not enough memory): " + ", ".join(os.path.basename(m) for m in failed))
+    return done
+
+
 def main():
     if "--speed" in sys.argv:
         sys.argv.remove("--speed")
@@ -174,10 +211,10 @@ def main():
     tracker = arg("--tracker")
     imgsz = arg("--imgsz")
     only = arg("--only")                            # day or night
+    save = arg("--save")                            # one model, its result into this file
+    options = [x for k, v in (("--tracker", tracker), ("--imgsz", imgsz), ("--only", only)) if v for x in (k, v)]
     if imgsz:
         imgsz = [int(x) for x in imgsz.split(",")] if "," in imgsz else int(imgsz)
-    from ultralytics import YOLO                    # first: fall_eval stubs ultralytics if it is missing
-    import fall_eval                                # VIGIL's own fall detector, replayed offline
     models = sys.argv[1:] or lab_models()
     clips = sorted(glob.glob(os.path.join(BASE, "fall_probes", "videos", "*.mp4")))
     if only:
@@ -189,12 +226,23 @@ def main():
         if not os.path.exists(tracker):
             tracker = os.path.join(HERE, "..", "jetson-backend", "vigil_bytetrack.yaml")
     zones = load_zones()
+    if save is None:
+        with open(os.path.join(HERE, "..", "jetson-backend", "activity_monitor.py")) as f:
+            rules = f.read()                        # new fall rules: measure again
+        summary = apart(models, [[os.path.basename(c) for c in clips], zones, tracker, imgsz, rules], options)
+        report(summary)
+        if summary and models[0] not in summary:
+            print("\nToday's model (%s) was not measured, so no switch can be decided from this table." % models[0])
+        return
+    from ultralytics import YOLO                    # first: fall_eval stubs ultralytics if it is missing
+    import fall_eval                                # VIGIL's own fall detector, replayed offline
     print("%d clips, %d bed/couch areas, tracker %s%s\n" % (len(clips), len(zones), os.path.basename(tracker),
                                                            ", imgsz %s" % (imgsz,) if imgsz else ""))
     summary = {}
     for m in models:
         try:
             model = YOLO(m, task="pose")
+            model.vigil_half = os.path.basename(m).endswith("m-pose.pt")
         except Exception as e:
             print("%s: could not load (%s).\n  YOLO26 needs ultralytics 8.4 or newer; an .engine is made by "
                   "tools/export_engines.sh on this Jetson.\n" % (m, e))
@@ -227,6 +275,12 @@ def main():
                                                   len(real)))
         st["p50"], st["p95"] = pct(st["ms"], 50), pct(st["ms"], 95)
         summary[m] = st
+        with open(save + ".tmp", "w") as f:
+            json.dump(st, f, default=float)
+        os.replace(save + ".tmp", save)
+
+
+def report(summary):
     if not summary:
         sys.exit("No model could be loaded.")
     print("\n%-28s %-8s %-9s %-7s %-7s %-7s %-11s %-6s %-6s %s" % ("model", "falls", "ordinary", "p50 ms", "p95 ms", "found", "seen falling",

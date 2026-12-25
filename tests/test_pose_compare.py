@@ -60,6 +60,52 @@ check("a fall is one alert", len(clip(FALL)) == 1, clip(FALL))
 check("a fall is one alert when the tracker changes its id", len(clip(FALL, ids=5)) == 1, clip(FALL, ids=5))
 check("a fall the model stops seeing still counts", len(clip(FALL, cut=4.6)) == 1, clip(FALL, cut=4.6))
 check("standing about is no alert", clip([("stand", 4)] * 4) == [], clip([("stand", 4)] * 4))
+# COMPARE_APART_V1: the whole program, with a stand-in model package: one model runs out of memory
+import json  # noqa: E402
+import subprocess  # noqa: E402
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+
+V, S = os.path.join(TMP, "fall_probes", "videos"), os.path.join(TMP, "stub", "ultralytics")
+os.makedirs(V), os.makedirs(S)
+for i in range(6):
+    q = fall_sim.sequence(FALL, fps=6.0, seed=i)
+    w = cv2.VideoWriter(os.path.join(V, "x_%02d_fall_a.mp4" % i), cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (960, 540))
+    for _ in q:
+        w.write(np.zeros((540, 960, 3), np.uint8))
+    w.release()
+    json.dump({"times": [1e9 + t for t, _k in q]}, open(os.path.join(V, "x_%02d_fall_a.mp4.json" % i), "w"))
+open(os.path.join(S, "__init__.py"), "w").write("""
+import sys, os, types, numpy as np
+sys.path.insert(0, %r)
+import fall_sim
+class A:
+    def __init__(s, a): s.a = a
+    def cpu(s): return s
+    def numpy(s): return s.a
+    def __len__(s): return len(s.a)
+class YOLO:
+    def __init__(s, m, task=None):
+        open(os.path.join(os.environ["VIGIL_JETSON_DIR"], "ran.txt"), "a").write(m + chr(10))
+        s.m, s.i, s.f = m, 0, [k for i in range(6) for _t, k in fall_sim.sequence([("stand", 3), ("lie", 0.8), ("lie", 14)], fps=6.0, seed=i)]
+    def track(s, frame, **k):
+        if "11m" in s.m: raise RuntimeError("NVML_SUCCESS == r INTERNAL ASSERT FAILED")
+        assert bool(k.get("half")) == ("m-pose" in s.m)
+        kp = s.f[s.i].copy(); s.i += 1; kp[:, :2] *= 960 / 2304
+        return [types.SimpleNamespace(keypoints=types.SimpleNamespace(data=A(kp[None])), boxes=types.SimpleNamespace(id=A(np.array([1.0]))))]
+""" % os.path.join(HERE, "..", "tools"))
+env = dict(os.environ, PYTHONPATH=os.path.join(TMP, "stub"), VIGIL_COMPARE_WAIT_S="0")
+cmd = [sys.executable, os.path.join(HERE, "..", "tools", "pose_compare.py"), "--only", "day"]
+r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=TMP)
+table = [l.split()[:2] for l in r.stdout.splitlines() if l.endswith("one-person clips")]
+check("one model out of memory: every other model still has its result", [x[1] for x in table] == ["6/6"] * 4, r.stdout[-1500:] + r.stderr[-800:])
+check("... and it is named", "Could not run here" in r.stdout and "yolo11m-pose.pt" in r.stdout.split("Could not run here")[1][:80], r.stdout[-900:])
+open(os.path.join(TMP, "ran.txt"), "w").close()
+r = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=TMP)
+check("run again: only the missing model is tried", set(open(os.path.join(TMP, "ran.txt")).read().split()) == {"yolo11m-pose.pt"}
+      and len([l for l in r.stdout.splitlines() if l.endswith("one-person clips")]) == 4, r.stdout[-900:])
+
 check("the camera code's own clock is put back", fall_eval.am.time.time() > 1.6e9)
 sys.argv = ["x", "--tracker", "t.yaml", "a.pt"]
 check("options are read and removed", pc.arg("--tracker") == "t.yaml" and sys.argv == ["x", "a.pt"], sys.argv)

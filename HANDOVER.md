@@ -53,6 +53,8 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
 - Stress test (about 4,500 made-up situations: camera drop-outs, changing ids, missing points, 3-12 fps, two people): nothing
   worse than before, drop-outs 332 of 360 falls against 321. Old weak spot, unchanged: a slow slide off a chair that ends
   sitting is missed about half the time.
+- COMPARE_APART_V1: the first comparison with the bigger models ran out of memory on the Jetson (NVML_SUCCESS assert) and
+  stopped. Each model now runs in its own process, a failure costs only that model, and finished ones are kept.
 - pose_compare now scores clips through the whole alert path, tries yolo11m-pose and yolo26m-pose, and prints "seen falling".
 
 ### 2026-12-24: the short lab

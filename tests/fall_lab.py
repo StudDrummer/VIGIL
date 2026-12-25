@@ -675,7 +675,9 @@ def main():
         score_line(results)
         pack(results, name)                                # packed before the comparison too: nothing waits on it
         if clip:
-            compare_after("night" if night else "day")
+            for part in (("night", "day") if night else ("day",)):   # COMPARE_APART_V1: finished models are not redone
+                compare_after(part)
+                pack(results, name)
             pack(results, name)
         return
     # LAB_RESUME_V1: results are saved after every trial; a dropped connection loses nothing
