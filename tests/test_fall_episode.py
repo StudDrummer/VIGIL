@@ -152,9 +152,44 @@ def test_sitting_up_after_going_down_gets_longer_but_still_alerts():
     assert fd.hold_needed() == fd.HOLD_S
 
 
+# NIGHT_LAB_V1: the four falls missed in the dark on 2026-12-24 --------------------------------------------
+def test_moving_to_a_chair_across_the_room_ends_the_old_alert():
+    reset(); c = Client()
+    frames(c, [("stand", 2), ("lie", 0.8), ("lie", 10), ("kneel", 2)], x0=500.0)
+    frames(c, [("sit_chair", 2), ("sit_chair", 8), ("lie", 0.8), ("lie", 40)], x0=1500.0)      # never seen standing
+    frames(c, [("sit_chair", 2), ("sit_chair", 1), ("lie", 0.8), ("lie", 12)], x0=500.0)       # and slides off at the old spot
+    assert len(c.alerts) == 3, c.alerts
+
+
+def test_found_lying_after_the_camera_lost_them_mid_room():
+    reset(); c = Client()
+    frames(c, [("stand", 4)], x0=1100.0, unseen=20)             # standing in the middle, then invisible
+    frames(c, [("lie", 0.2), ("lie", 8)], x0=1100.0)
+    assert len(c.alerts) == 1, c.alerts
+    reset(); c = Client()
+    frames(c, [("stand", 4)], x0=60.0, unseen=20)               # lost at the edge: walked out
+    frames(c, [("sit_chair", 1), ("sit_chair", 8)], x0=1100.0)
+    assert not c.alerts, c.alerts
+
+
+def test_lost_half_way_down():
+    reset(); c = Client()
+    t0 = CLOCK[0]
+    for t, kp in fall_sim.sequence([("stand", 3), ("lie_toward", 1.0)], fps=10.0):
+        if t <= 3.65:                                            # the last picture is from the middle of the drop
+            CLOCK[0] = t0 + t
+            am._fall_per_person([kp], [1], SHAPE, c)
+    for _ in range(100):
+        CLOCK[0] += 0.2
+        am._fall_lost_tick(CLOCK[0], SHAPE, c)
+    assert len(c.alerts) == 1, c.alerts
+
+
 if __name__ == "__main__":
     test_storm_is_one_alert(); test_getting_up_and_falling_again_alerts_again(); test_sitting_up_is_not_getting_up()
     test_second_person_elsewhere_still_alerts(); test_someone_walking_past_does_not_reopen_it()
     test_an_old_alert_never_hides_a_fall_after_walking_elsewhere(); test_a_fall_that_ends_out_of_view_alerts_once()
     test_lost_on_the_way_down_is_still_a_fall(); test_sitting_up_after_going_down_gets_longer_but_still_alerts()
+    test_moving_to_a_chair_across_the_room_ends_the_old_alert(); test_found_lying_after_the_camera_lost_them_mid_room()
+    test_lost_half_way_down()
     print("ALL PASS")

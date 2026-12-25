@@ -447,6 +447,30 @@ def _track_mismatch(tid, pid, colour):
     return False
 
 
+def _forget_all_but(keep):
+    """CLEAR_UNNAMED_V1: drop what is remembered about everyone not in `keep`."""
+    gone = set(_signatures) | set(_BODY) | set(_PROP) | set(_PROP_VER)
+    if _VR is not None:
+        gone |= set(_VR.GALLERY.vecs)
+    if _V8 is not None:
+        gone |= set(_V8.face_gal) | set(_V8.walk_gal)
+    gone -= set(keep)
+    for pid in gone:
+        for d in (_signatures, _BODY, _PROP, _PROP_VER):
+            d.pop(pid, None)
+        if _VR is not None:
+            _VR.GALLERY.drop(pid)
+        if _V8 is not None:
+            _V8.drop(pid)
+    for d in (_track_to_pid, _V8_VER):
+        for k, v in list(d.items()):
+            if v in gone:
+                d.pop(k, None)
+    if _VR is not None:
+        _VR.GALLERY.save(force=True)
+    print("[CORRECTION] cleared %d people without a name" % len(gone), flush=True)
+
+
 def _apply_corrections():
     """Apply 'this is someone else' corrections made in the app."""
     now = time.time()
@@ -461,6 +485,11 @@ def _apply_corrections():
         except Exception:
             rows = []
         for cid, src, dst in rows:
+            if src == "*unnamed*" and dst == "__deleted__":          # CLEAR_UNNAMED_V1
+                _keep = {r[0] for r in c.execute("SELECT id FROM persons")}      # who is left: named, away, the resident
+                _forget_all_but(_keep)
+                c.execute("UPDATE person_corrections SET applied=1 WHERE id=?", (cid,))
+                continue
             if dst == "__deleted__":          # DELETE_PERSON_V1
                 _signatures.pop(src, None)
                 for _k, _v in list(_track_to_pid.items()):

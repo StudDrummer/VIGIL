@@ -227,6 +227,26 @@ def test_quick_repeat_key():
     assert [x["label"] for x in r] == ["walk", "sit_chair_fast"], r
 
 
+def test_redo_only_what_failed():
+    """REDO_V1: only the trials that went wrong, with their own results; the first run's scores stay."""
+    first = [{"label": l, "is_fall": True, "alerted": ok, "right": ok, "probe": l, "finished": True} for l, ok in (
+        ("fall_sideways_night", True), ("fall_toward_camera_night", False), ("fall_behind_furniture_night", False),
+        ("fall_toward_camera_night_again", True), ("fall_behind_furniture_night_again", False))]
+    path = os.path.join(L.PROBES, "lab_results_quick_night.json")
+    json.dump(first, open(path, "w"))
+    L.TRIALS, real_trial = list(DAY), L.one_trial
+
+    def trial(i, label, is_fall, secs, clip, stamp, tick=None):
+        World.trial = (label, is_fall)
+        return real_trial(i, label, is_fall, secs, clip, stamp, tick)
+    L.one_trial = trial
+    sys.argv = ["fall_lab.py", "--quick", "--night", "--redo"]
+    L.main()
+    L.one_trial = real_trial
+    assert [x["label"] for x in saved("lab_results_quick_night_redo.json")] == ["fall_toward_camera_night", "fall_behind_furniture_night"]
+    assert json.load(open(path)) == first
+
+
 def test_half_clip_is_dropped():
     v = os.path.join(HOME, "videos")
     os.makedirs(v, exist_ok=True)

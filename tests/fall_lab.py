@@ -25,6 +25,7 @@ everything recorded so far is kept and packed.
     python3 ~/VIGIL/tests/fall_lab.py --quick          (QUICK_LAB_V1) alone and hands-free, about 20 minutes: beeps
                                                     say when to start and stop, names are checked during the
                                                     same trials, wrong ones are repeated once, models compared after
+    python3 ~/VIGIL/tests/fall_lab.py --quick --night --redo   (or without --night) only what went wrong last time
     python3 ~/VIGIL/tests/fall_lab.py --quick --night  the 12 that matter in the dark, about 15 minutes
 
 --video also saves a short video clip of each trial in fall_probes/videos/ (MODEL_CHECK_V1), so a
@@ -346,12 +347,22 @@ def rest(secs, last_id):
     return None
 
 
-def quick(trials, night, clip, who):
+def failed_labels(night):
+    """REDO_V1: the trials that went wrong at least once in the last short lab, without _night and _again."""
+    path = os.path.join(PROBES, "lab_results_quick%s.json" % ("_night" if night else ""))
+    try:
+        with open(path) as f:
+            return {r["label"].replace("_again", "").replace("_night", "") for r in json.load(f) if not r["right"]}
+    except (OSError, ValueError):
+        return set()
+
+
+def quick(trials, night, clip, who, tag=""):
     """QUICK_LAB_V1: every trial without touching the keyboard, for one person alone in the house. The rest is
     only as long as it has to be, and who VIGIL says is in view is noted during every trial."""
     import identity_lab as ident
     idmap = ident.names()
-    saved = os.path.join(PROBES, "lab_results_quick%s.json" % ("_night" if night else ""))
+    saved = os.path.join(PROBES, "lab_results_quick%s%s.json" % ("_night" if night else "", tag))
     results = []
     if os.path.exists(saved):
         try:
@@ -625,7 +636,13 @@ def main():
         return
     global TRIALS
     night, fast = "--night" in sys.argv, "--quick" in sys.argv
-    if fast and night:
+    tag = "_redo" if "--redo" in sys.argv else ""
+    if fast and tag:                                       # REDO_V1: only what went wrong last time
+        wrong = failed_labels(night)
+        TRIALS = [t for t in TRIALS if t[0] in wrong]
+        if not TRIALS:
+            sys.exit("Nothing to repeat: the last short lab had no wrong results.")
+    elif fast and night:
         TRIALS = [t for t in TRIALS if t[0] in QUICK_NIGHT]
     if fast:
         TRIALS = [(l, f, "Start OUT of the camera's view, walk in at the beep, then walk back and forth." if l == "walk" else h, s_)
@@ -658,9 +675,9 @@ def main():
         who = ident.ask_who(people)[0] if people else ""
         print("\nOne beep = start, two beeps = stop. Turn the laptop's sound up. Keep the camera's view to yourself.")
         input("Press Enter when the mattress is down and a chair is beside it. The first trial starts 12 s later...")
-        name = "lab_results_quick%s.json" % ("_night" if night else "")
+        name = "lab_results_quick%s%s.json" % ("_night" if night else "", tag)
         try:
-            results, name = quick(TRIALS, night, clip, who)
+            results, name = quick(TRIALS, night, clip, who, tag)
         except KeyboardInterrupt:
             print("\nStopped. The same command carries on from here.")
             lab_flag(False)

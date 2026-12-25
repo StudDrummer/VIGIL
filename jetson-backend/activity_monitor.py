@@ -863,6 +863,9 @@ class FallDetector:
         self.born = 0.0                       # when this person started being followed without a break
         self.last_t = 0.0                     # last frame they were seen in
         self.down_now = False                 # clearly down, off the bed and couch, in that frame
+        self.drop_now = False                 # NIGHT_LAB_V1: hips dropping fast in that frame, off the bed and couch
+        self.at_side = False                  # ... and close to the left or right edge: may simply have walked out
+        self.up_since = None                  # upright in any way (standing, sitting, kneeling) without a break since
         self.unseen = 0.0                     # time out of sight since last upright: not part of a slow descent
         self.soft = [0, 0]                    # since going down: frames in a held posture, all frames
 
@@ -1083,9 +1086,18 @@ class FallDetector:
         elif down:
             self.reason = "lying"
         in_zone = self._in_zone(pts, frame_shape)
-        if self.last_t and 1.0 < now - self.last_t <= 5.0:
+        if self.last_t and 1.0 < now - self.last_t <= FALL_LOST_KEEP_S:
             self.unseen += now - self.last_t
+        if not compact:
+            self.up_since = None
+        elif self.up_since is None or now - self.last_t > 2.0:
+            self.up_since = now
         self.last_t, self.down_now = now, bool(down and not in_zone)
+        self.drop_now = bool(not in_zone and not legs_up and self._fast_drop(now, H_ref))
+        try:
+            self.at_side = not 0.06 <= self.cx / float(frame_shape[1]) <= 0.94
+        except Exception:
+            self.at_side = False
         if self.state == "falling":
             self.soft[0] += self._held_posture(kp, ang, aspect, H_ref)
             self.soft[1] += 1
@@ -1479,6 +1491,12 @@ def _fall_episodes_tick(now, detectors, alone=None):
         if alone is not None and (alone.stand_since or 0) > ep["t"]:
             got_up = got_up or alone.standing_for(now) >= (
                 FALL_REARM_STAND_S if alone.born <= ep["t"] else FALL_REARM_ALONE_S)
+        # NIGHT_LAB_V1: or sitting or kneeling upright somewhere else. Someone who moved to a chair across the
+        # room is not on the floor at the old spot; two slides off that chair were held back.
+        if alone is not None and alone.up_since is not None and alone.up_since > ep["t"] and alone.cx is not None \
+                and abs(alone.cx - ep["cx"]) > ep["r"]:
+            got_up = got_up or now - alone.up_since >= (
+                FALL_REARM_STAND_S if alone.born <= ep["t"] else FALL_REARM_ALONE_S)
         if got_up:
             print("[FALL] someone is back on their feet where the last alert was: ready to alert again", flush=True)
         else:
@@ -1523,8 +1541,11 @@ def _fall_per_person(persons, tids, shape, client):
     except Exception:
         _nr = len(persons)
     if persons and (_nr == 1 or (_nr == 0 and len(persons) == 1)):   # FALL_V46
-        # LAB_1224_V1: someone last seen going down is remembered for longer than someone who walked out
-        _keep = FALL_LOST_KEEP_S if _FALL_SOLO[0] is not None and _FALL_SOLO[0].state == "falling" else 5.0
+        # LAB_1224_V1: someone last seen going down is remembered for longer than someone who walked out.
+        # NIGHT_LAB_V1: so is anyone lost in the middle of the picture: found again lying on the floor, they
+        # fell while the camera could not see them. Only someone lost at the side may have left the room.
+        _keep = FALL_LOST_KEEP_S if _FALL_SOLO[0] is not None and (
+            _FALL_SOLO[0].state == "falling" or not _FALL_SOLO[0].at_side) else 5.0
         if _FALL_SOLO[0] is None or now - _FALL_SOLO[1] > _keep:
             _FALL_SOLO[0] = FallDetector()
             _FALL_SOLO[0].born = now
@@ -1594,7 +1615,7 @@ def _fall_lost_tick(now, shape, client):
     """Every frame, also with nobody in view: the one person here was last seen going down, and has not been
     seen since. Returns True if an alert was sent."""
     fd = _FALL_SOLO[0]
-    if fd is None or fd.state != "falling" or not fd.down_now:
+    if fd is None or fd.state == "fallen" or not (fd.state == "falling" and fd.down_now or fd.drop_now):
         return False
     gone = now - max([_FALL_SOLO[1]] + list(_TID_SEEN.values()))
     if gone < max(FALL_LOST_S, fd.hold_needed() if fd.soft[1] else 0.0) or gone > FALL_LOST_KEEP_S:

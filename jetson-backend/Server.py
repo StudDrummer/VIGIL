@@ -3778,6 +3778,39 @@ def delete_person(person_id):
 
 
 
+@app.route("/persons/unnamed/clear", methods=["POST"])
+@require_api_key
+def clear_unnamed():
+    """CLEAR_UNNAMED_V1: forget everyone who has no name on this camera: picture, looks and history. Named people,
+    people marked away and the resident stay."""
+    conn = get_db()
+    try:
+        cfg = conn.execute("SELECT resident_person_id FROM config LIMIT 1").fetchone()
+        resident = cfg[0] if cfg else None
+        ids = [r[0] for r in conn.execute("SELECT id, is_resident FROM persons WHERE name IS NULL OR TRIM(name) = ''").fetchall()
+               if r[0] != resident and not r[1]]
+        conn.execute("""CREATE TABLE IF NOT EXISTS person_corrections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT, dst TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime')), applied INTEGER DEFAULT 0)""")
+        for pid in ids:
+            for table in ("person_detections", "person_baselines", "person_activity", "face_events", "person_faces_in"):
+                try:
+                    conn.execute("DELETE FROM %s WHERE person_id=?" % table, (pid,))
+                except sqlite3.OperationalError:
+                    pass                                   # that table is made on first use
+            conn.execute("DELETE FROM persons WHERE id=?", (pid,))
+            try:
+                conn.execute("UPDATE person_alerts SET resolved=1 WHERE person_ids LIKE ?", ('%"' + pid + '"%',))
+            except sqlite3.OperationalError:
+                pass
+        # one note for the camera program: also forget looks whose person is long gone from this list
+        conn.execute("INSERT INTO person_corrections (src, dst) VALUES ('*unnamed*', '__deleted__')")
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"status": "ok", "cleared": len(ids)})
+
+
 # AUTO_FORGET_V1: unnamed people and visitors not seen for 24 hours are removed
 # the same way as a manual delete. Named people and the resident are never touched.
 AUTO_FORGET_HOURS = 24

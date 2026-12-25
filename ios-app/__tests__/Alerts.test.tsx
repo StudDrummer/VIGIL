@@ -24,6 +24,7 @@ const mockAlerts = [
   {id: 8, alert_type: 'health_signal', detected_at: new Date().toISOString(), seen: 0, site_id: 'home01', room: 'Living room', key: 'home01:8',
     payload: {metric: 'Longest still period', day: '2026-12-21', value: 95, baseline: 40, unit: 'min', z_score: 3.1, who: 'Everyone at home', message: 'x'}},
 ];
+const mockUnnamed: any[] = [], mockCleared: string[] = [], mockFresh = {on: true, online: false};
 const mockNet = {ackFails: false, newPerson: false, saveFails: false, contact: ''};
 const mockReply = (url: string): any => {
   if (url.endsWith('/ack') && mockNet.ackFails) throw new Error('Network Error');
@@ -38,7 +39,10 @@ const mockReply = (url: string): any => {
   if (url.endsWith('/members')) return {my_role: 'owner', members: []};
   if (url.endsWith('/health')) return {status: 'ok'};
   if (url.endsWith('/config')) return {resident_name: 'Shivani', emergency_phone: mockNet.contact || null};
-  if (url.endsWith('/persons')) return [{id: 'a1', name: 'Shivani', is_resident: 1}, {id: 'a2', name: 'Dad', is_resident: 0}];
+  if (url.endsWith('/persons/unnamed/clear')) { mockCleared.push(url); mockUnnamed.length = 0; return {status: 'ok', cleared: 2}; }
+  if (url.endsWith('/persons/in-view')) return {people: [], identifying: 0, others: [], fresh: mockFresh.on};
+  if (url.endsWith('/camera/status') && mockFresh.online) return {online: true, person_present: false, person_count: 0, fps: 11};
+  if (url.endsWith('/persons')) return [...mockUnnamed, {id: 'a1', name: 'Shivani', is_resident: 1}, {id: 'a2', name: 'Dad', is_resident: 0}];
   if (url.endsWith('/rooms') || url.endsWith('/persons/alerts')) return [];
   return {};
 };
@@ -264,4 +268,48 @@ it('the "alerts cleared" message sits above the tabs and goes away by itself', a
   expect(text(tree.toJSON())).not.toContain('alert cleared');
   await act(async () => tree.unmount());
   mockAlerts.unshift(...falls);
+});
+
+it('clears everyone without a name at once, lets it be undone, and only then forgets them', async () => {   // CLEAR_UNNAMED_V1
+  const people = [{id: 'u1', name: null, is_resident: 0}, {id: 'u2', name: null, is_resident: 0}];
+  mockUnnamed.push(...people);
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(6000);
+  await press(tree, 'Settings');
+  const cam = () => tree.root.findAll((n: any) => n.type === 'Text' && text(n.props.children).trim() === 'Someone not named yet').length;
+  if (!text(tree.toJSON()).includes('Not named yet')) await press(tree, 'Camera');
+  await run(2000);
+  expect(cam()).toBe(2);
+  await press(tree, 'Clear everyone not named yet');
+  expect(cam()).toBe(0);
+  expect(text(tree.toJSON())).toContain('2 people without a name cleared');
+  expect(text(tree.toJSON())).toContain('Shivani');
+  await press(tree, 'Undo');
+  await run(9000);
+  expect(cam()).toBe(2);
+  expect(mockCleared).toEqual([]);                         // undone: nothing was sent
+  await press(tree, 'Clear everyone not named yet');
+  await run(9000);
+  expect(mockCleared.length).toBe(1);
+  expect(text(tree.toJSON())).not.toContain('Not named yet');
+  await act(async () => tree.unmount());
+  mockUnnamed.length = 0;
+});
+
+it('never says it is watching while no picture is being analysed', async () => {   // NOT_WATCHING_V1
+  const keep = mockAlerts.splice(0);
+  Object.assign(mockFresh, {on: false, online: true});
+  let tree: any;
+  await act(async () => { tree = renderer.create(<App/>); });
+  await run(30000);
+  let t = text(tree.toJSON());
+  expect(t).toContain('Not watching right now');
+  expect(t).not.toContain('Watching. No one in view');
+  mockFresh.on = true;
+  await run(20000);
+  t = text(tree.toJSON());
+  expect(t).not.toContain('Not watching right now');
+  await act(async () => tree.unmount());
+  mockFresh.online = false; mockAlerts.push(...keep);
 });

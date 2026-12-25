@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (28)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (29)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -4803,6 +4803,8 @@ export default function App() {
   const [whoToday,setWhoToday]=useState<{track:number|null;current:{id:string;name:string|null}|null}|null>(null);   // WHO_SHEET_V1
   const [identifying,setIdentifying]=useState(0);
   // IDENTITY_V6_APP
+  const [notWatching,setNotWatching]=useState(false);const missedLooks=useRef(0);   // NOT_WATCHING_V1
+  const [hiddenPeople,setHiddenPeople]=useState<string[]>([]);   // CLEAR_UNNAMED_V1: hidden while Undo is offered
   const [inViewOthers,setInViewOthers]=useState<{label:string;track:number|null}[]>([]);
   // STATUS_SYNC_V1: the status line agrees with the 'In view now' list.
   const someoneInView = !!cameraStatus?.person_present || inViewList.length>0 || identifying>0;
@@ -5108,6 +5110,19 @@ export default function App() {
       }},
     ]);
   },[fetchPersons]);
+  // CLEAR_UNNAMED_V1: hidden at once, forgotten for good only when the time for Undo is over
+  const clearUnnamed=useCallback((ids:string[])=>{
+    if(!ids.length)return;
+    const base=url();let undone=false;
+    setHiddenPeople(h=>[...h,...ids]);haptic('light');crumb('clear unnamed people');
+    const back=()=>setHiddenPeople(h=>h.filter(x=>!ids.includes(x)));
+    toast(`${ids.length} ${ids.length===1?'person':'people'} without a name cleared`,{detail:'Their pictures and how they look are forgotten.',undo:()=>{undone=true;back();}});
+    setTimeout(async()=>{
+      if(undone)return;
+      try{await AX.post(`${base}/persons/unnamed/clear`,{},{timeout:15000});await fetchPersons();back();}
+      catch(e:any){back();haptic('error');toast('Not cleared yet',{detail:e?.response?.status===404?'This camera needs the latest VIGIL update first.':plainError(e),ms:6000});}
+    },6200);
+  },[fetchPersons]);
   // PHOTO_PICK_V1: the caregiver chooses a clear photo, or uses initials.
   const choosePhoto=useCallback(async(p:Person)=>{
     try{
@@ -5383,7 +5398,8 @@ export default function App() {
       if(kbOpenRef.current)return;
       try{
         const r=await AX.get(`${urlRef.current||FALLBACK_URL}/persons/in-view`,{timeout:3000});
-        if(alive){ setInViewList(Array.isArray(r.data?.people)?r.data.people:[]); setIdentifying(Number(r.data?.identifying??0)); setInViewOthers(Array.isArray(r.data?.others)?r.data.others:[]); }
+        if(alive){ missedLooks.current=r.data?.fresh===false?missedLooks.current+1:0;setNotWatching(missedLooks.current>=3);   // NOT_WATCHING_V1: three looks in a row with no picture analysed
+          setInViewList(Array.isArray(r.data?.people)?r.data.people:[]); setIdentifying(Number(r.data?.identifying??0)); setInViewOthers(Array.isArray(r.data?.others)?r.data.others:[]); }
       }catch(_e){}
     };
     tick(); const id=setInterval(tick,2000);
@@ -5770,11 +5786,12 @@ export default function App() {
         const openFall=alerts.some(a=>a.alert_type==='fall'&&!a.seen);
         if(openFall)return null;   // the fall card below is the status
         if(!cloud&&!demoMode&&jetsonOk===false)return null;   // the 'No monitoring unit connected' card below says it
-        const tone=checking?C.sub:!online?(!cloud&&jetsonOk!==true?C.orange:C.red):C.green;
+        const stuck=online&&notWatching&&!demoMode;   // NOT_WATCHING_V1: it used to say "Watching. No one in view" while the camera program was frozen
+        const tone=checking?C.sub:stuck?C.orange:!online?(!cloud&&jetsonOk!==true?C.orange:C.red):C.green;
         const who=inViewNames||((cameraStatus?.person_count??0)>1?`${cameraStatus?.person_count} people`:'Someone');
         const unreachable=!cloud&&!demoMode&&!online&&!checking&&jetsonOk!==true;   // this phone cannot see the unit; the unit itself may be fine
-        const head=checking?'Connecting':unreachable?'Cannot reach VIGIL':!online?'Camera offline':someoneInView?`${who} in view`:'Room is quiet';
-        const sub=checking?'Checking the camera.':unreachable?'This phone cannot reach the monitoring unit. It keeps watching on its own.':!online?'Alerts are paused until it reconnects.':someoneInView?'Watching. You will be alerted if anyone falls.':'Watching. No one in view right now.';
+        const head=checking?'Connecting':unreachable?'Cannot reach VIGIL':!online?'Camera offline':stuck?'Not watching right now':someoneInView?`${who} in view`:'Room is quiet';
+        const sub=checking?'Checking the camera.':unreachable?'This phone cannot reach the monitoring unit. It keeps watching on its own.':!online?'Alerts are paused until it reconnects.':stuck?'VIGIL is starting up or catching up and cannot see falls here for a moment. It normally fixes itself within a few minutes.':someoneInView?'Watching. You will be alerted if anyone falls.':'Watching. No one in view right now.';
         return(
           <View style={[s.card,{marginHorizontal:16,marginBottom:12,flexDirection:'row',alignItems:'center',gap:14}]}>
             <View style={{width:44,height:44,borderRadius:22,backgroundColor:tone+'22',alignItems:'center',justifyContent:'center'}}>
@@ -5891,7 +5908,7 @@ export default function App() {
           <View style={{marginHorizontal:16,marginTop:12}}>
             <Text style={{color:C.sub,fontSize:13,fontWeight:'700',marginBottom:8}}>In view now <Text style={{color:C.muted,fontWeight:'500'}}>(tap a name to correct it)</Text></Text>
             {inView.length===0&&identifying===0
-              ?<Text style={{color:C.muted,fontSize:14}}>No one in view.</Text>
+              ?<Text style={{color:C.muted,fontSize:14}}>{cameraStatus?.online&&notWatching?'VIGIL is not analysing the picture right now.':'No one in view.'}</Text>
               :<View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
                 {inView.map(p=>(
                   <TouchableOpacity key={p.id} activeOpacity={0.7}
@@ -6572,9 +6589,20 @@ export default function App() {
           <Text style={{color:C.muted,fontSize:12,marginHorizontal:16,marginBottom:8,lineHeight:17}}>
             Tap Edit to rename someone, set their height, mark them as a visitor or merge a duplicate. Press and hold to delete.
           </Text>
-          {persons.map(p=>(
+          {[...persons.filter(p=>!!p.name),...persons.filter(p=>!p.name&&!hiddenPeople.includes(p.id))].map((p,i,all)=>(<React.Fragment key={p.id}>
+            {!p.name&&(i===0||!!all[i-1].name)&&(   // CLEAR_UNNAMED_V1: people without a name, together, with one Clear
+              <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginHorizontal:16,marginTop:14,marginBottom:8,gap:12}}>
+                <View style={{flex:1}}>
+                  <Text style={{color:C.text,fontSize:15,fontWeight:'700'}} accessibilityRole="header">Not named yet</Text>
+                  <Text style={{color:C.sub,fontSize:12,marginTop:2,lineHeight:17}}>Name someone and VIGIL keeps what it learned about how they look. Anyone left without a name is forgotten a day after they were last seen.</Text>
+                </View>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Clear everyone not named yet" disabled={demoMode} hitSlop={SLOP}
+                  onPress={()=>clearUnnamed(all.filter(x=>!x.name&&!x.is_resident).map(x=>x.id))}
+                  style={{minHeight:44,minWidth:64,alignItems:'center',justifyContent:'center'}}>
+                  <Text style={{color:C.blue,fontSize:15,fontWeight:'600'}}>Clear</Text>
+                </TouchableOpacity>
+              </View>)}
             <TouchableOpacity
-              key={p.id}
               activeOpacity={p.name?0.6:1}
               onPress={()=>{if(p.name)setSelectedPerson(p);}}
               onLongPress={()=>deletePerson(p)}
@@ -6606,7 +6634,7 @@ export default function App() {
                 </View>
               )}
             </TouchableOpacity>
-          ))}
+          </React.Fragment>))}
         </>
       )}
       {rooms.length>0&&(

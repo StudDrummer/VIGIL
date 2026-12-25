@@ -41,6 +41,17 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
   camera was offline; now it names the room.
 - Idea not built: close the setup Wi-Fi early when no phone joins. test_always_on.py fixes it at 15 minutes on purpose.
 
+### 2026-12-24: night lab results and fixes (NIGHT_LAB_V1), app build 29
+- Night lab, one person, 12 trials and 3 repeats: ordinary activity left alone 5 of 5, falls 4 of 7 at first try, 5 of 10 with
+  repeats. Causes: an old alert was not closed by moving to a chair across the room (2 slides held back); a person lost in the
+  dark for 11 to 23 s and found again lying counted as resting (2); lost half way down (1). All fixed; replayed offline.
+  The night picture is the deeper problem: while lying, he was found in only 5 to 10 of 30 checks. See the model comparison.
+- fall_lab.py --redo repeats only the trials that went wrong. Not yet repeated live.
+- CLEAR_UNNAMED_V1: Settings, Camera, People: "Not named yet" with Clear and Undo; POST /persons/unnamed/clear.
+- NOT_WATCHING_V1: Today said "Watching. No one in view" while the camera program was frozen; now "Not watching right now".
+- Open: sitting down fast on the floor and staying 15 s still alerts on purpose (the owner decides). The Tapo camera password was
+  in old camera logs on the Jetson and in lab files: to be changed.
+
 ### 2026-12-24: day lab results and fixes (LAB_1224_V1)
 - Day lab, one person, 19 trials and 6 repeats: 6 of 9 falls caught, 7 of 10 ordinary activities left alone. All 25 were
   replayed offline through the real alert path with the same outcome as live, then the fixes were replayed the same way
