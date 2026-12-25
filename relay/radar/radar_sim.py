@@ -33,6 +33,9 @@ class Sim:
         self.unplugged = False
         self.echo = False                # TX and RX touching
         self.refuse_settings = False
+        self.heights = (0, 0, 0, 0, 0)   # points, then the share in each half meter
+        self.offers = True               # False: firmware without height bands
+        self.switches = {(0x83, 0x95): 0, (0x83, 0x94): 0}
         self.restarts, self.asked, self.writes = 0, 0, []
         self._stop = False
         self._lock = threading.Lock()
@@ -106,6 +109,20 @@ class Sim:
                     else:
                         size = {"mode": 1, "sensitivity": 1, "height_cm": 2, "break_height_cm": 2}.get(n, 4)
                         self._send(vr.frame(ctrl, cmd, int(self.saved[n] if n != "mode" else self.active[n]).to_bytes(size, "big")))
+                elif not self.offers and ctrl == 0x83 and cmd in (0x95, 0x94, 0x15, 0x14, 0x8E, 0x92, 0x90):
+                    continue
+                elif (ctrl, cmd) in self.switches:
+                    self._send(vr.frame(ctrl, cmd, bytes([self.switches[(ctrl, cmd)]])))
+                elif (ctrl, cmd | 0x80) in self.switches and len(d) == 1:
+                    self.switches[(ctrl, cmd | 0x80)] = d[0]
+                    self._send(vr.frame(ctrl, cmd, d))
+                elif (ctrl, cmd) == (0x83, 0x8E):
+                    n = self.heights[0]
+                    self._send(vr.frame(ctrl, cmd, bytes([n >> 8, n & 0xFF]) + bytes(self.heights[1:])))
+                elif (ctrl, cmd) == (0x83, 0x92):
+                    self._send(vr.frame(ctrl, cmd, struct.pack(">hh", -12, 40)))
+                elif (ctrl, cmd) == (0x83, 0x90):
+                    self._send(vr.frame(ctrl, cmd, (231).to_bytes(2, "big")))
                 elif (ctrl, cmd) in by_set and len(d) == by_set[(ctrl, cmd)][1]:
                     n = by_set[(ctrl, cmd)][0]
                     self.writes.append(n)
@@ -127,7 +144,9 @@ class Sim:
         while not self._stop:
             time.sleep(self.rng.uniform(4, 9))
             self.set(present=1, motion=self.rng.choice((1, 2)), move=self.rng.randrange(5, 90))
+            self.heights = (self.rng.randrange(20, 60), 10, 25, 40, 25)
             if self.rng.random() < 0.3:
+                self.heights = (30, 85, 15, 0, 0)
                 time.sleep(self.active["fall_s"])
                 self.set(fall=1)
                 time.sleep(8)
@@ -135,6 +154,7 @@ class Sim:
             else:
                 time.sleep(3)
                 self.set(present=0, motion=0, move=0)
+                self.heights = (0, 0, 0, 0, 0)
 
 
 def start(**kw):

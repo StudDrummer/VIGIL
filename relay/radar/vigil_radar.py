@@ -16,7 +16,12 @@ Only Python's standard library is used. A test never sends an alert to anyone: o
 Every reading and every trial is written to the card as it happens, so a lost Wi-Fi connection
 or a pulled plug loses at most the trial in progress; the same command carries on from there.
 
-Wire format (from DFRobot's MIT-licensed DFRobot_HumanDetection library):
+HEIGHTS_V1: besides "fall / no fall" the radar can say how high up it sees movement, in four bands of half a
+meter. Every test saves that twice a second (series.jsonl), so each drop can be drawn, and "report" also makes
+charts.html, summary.json and roommap.txt.
+
+Wire format (from DFRobot's MIT-licensed DFRobot_HumanDetection library; the height report is from the manual of
+the MicRadar R60AFD1 module, whose messages the C1001's match):
     53 59 | control | command | length (2) | data | sum of all bytes before | 54 43
 An answer to a question has the question's command (0x80 set). The radar also reports changes
 by itself with the same command without 0x80.
@@ -43,18 +48,23 @@ HEAD, TAIL = b"\x53\x59", b"\x54\x43"
 MAX_DATA = 64
 START_S = float(os.environ.get("VIGIL_RADAR_START_S", "10"))     # it needs 10 s after power-up, a mode change or a restart
 FALL_MODE = 1
+TICK_S = 0.5
 POLL_S = 0.25                                                     # one question at a time, four a second
 
 # (control, command) of every question asked
 Q = {"mode": (0x02, 0xA8), "present": (0x80, 0x81), "motion": (0x80, 0x82), "move": (0x80, 0x83),
      "fall": (0x83, 0x81), "still_too_long": (0x83, 0x85), "height_cm": (0x06, 0x82), "fall_s": (0x83, 0x8C),
      "sensitivity": (0x83, 0x8D), "still_s": (0x83, 0x8A), "break_height_cm": (0x83, 0x91), "empty_s": (0x80, 0x92)}
-NAMES = {(c, k & 0x7F): n for n, (c, k) in Q.items()}
+Q_EXTRA = {"heights": (0x83, 0x8E), "track": (0x83, 0x92), "measured_height_cm": (0x83, 0x90)}
+NAMES = {(c, k & 0x7F): n for n, (c, k) in dict(Q, **Q_EXTRA).items()}
 STATES = ("present", "motion", "move", "fall", "still_too_long")
 ROTATION = ("fall", "present", "fall", "motion", "fall", "move", "fall", "still_too_long")
+ROTATION_EXTRA = ("fall", "heights", "present", "fall", "heights", "motion", "fall", "heights", "move", "fall", "heights", "still_too_long")
 # setting -> (control, command, bytes): written only when the radar does not already have the value
 SET = {"height_cm": (0x06, 0x02, 2), "fall_s": (0x83, 0x0C, 4), "sensitivity": (0x83, 0x0D, 1),
        "still_s": (0x83, 0x0A, 4), "empty_s": (0x80, 0x12, 4)}
+# switched on when the radar offers them; never required: a radar without them still does everything else
+EXTRA_ON = {"heights": ((0x83, 0x15), (0x83, 0x95)), "track": ((0x83, 0x14), (0x83, 0x94))}
 DEFAULTS = {"height_cm": 244, "fall_s": 5, "sensitivity": 3, "still_s": 200, "empty_s": 1}   # DFRobot's fall example, 8 ft ceiling
 
 
@@ -175,6 +185,8 @@ class Radar:
         self.last_frame = None                         # monotonic time of the last good frame
         self.heard = {}                                # name -> monotonic time last heard
         self._turn, self._next = 0, 0.0
+        self.extras = {}                               # what it offers beyond fall / no fall
+        self.on_tick, self._tick = None, 0.0           # called twice a second while listening
 
     def pump(self, timeout):
         """Read whatever arrives within timeout. Returns the frames."""
@@ -186,6 +198,9 @@ class Radar:
             # an echo of our own question (a swapped or shorted wire) is not an answer
             if not name or not data or (cmd & 0x80 and data == b"\x0f" and name in ("fall", "present", "motion", "still_too_long")):
                 continue
+            if name in ("heights", "track"):
+                self._extra(data, now)
+                continue
             v = number(data)
             if name in ("fall", "present", "still_too_long") and v not in (0, 1) or name == "motion" and v not in (0, 1, 2):
                 continue
@@ -194,6 +209,32 @@ class Radar:
             if v != old and self.on_change:
                 self.on_change(name, old, v, now)
         return frames
+
+    def _extra(self, data, now):
+        """Told apart by length: 6 bytes are heights (how many points, then the share in 0-0.5, 0.5-1, 1-1.5 and
+        1.5-2 m), 4 bytes a position. DFRobot's own library reads the first two height numbers as x and y."""
+        if len(data) == 6:
+            bands = tuple(data[2:6])
+            if sum(bands) > 110:                       # shares of 100: anything else is damaged
+                return
+            self.state["heights"], self.heard["heights"] = (data[0] << 8 | data[1],) + bands, now
+        elif len(data) == 4:
+            self.state["track"], self.heard["track"] = struct.unpack(">hh", data), now
+
+    def switch_extras(self):
+        """Turn on what it offers. Returns {"heights": True or False, "track": ...}."""
+        new = False
+        for name, ((c, on), (qc, q)) in EXTRA_ON.items():
+            before = self.ask(qc, q, tries=2)
+            if before is not None and before != b"\x01":
+                self.ask(c, on, b"\x01", tries=2)
+                new = new or self.ask(qc, q, tries=2) == b"\x01"
+        if new:                                        # DFRobot: settings only count after a restart of the radar
+            self.ask(0x01, 0x02)
+            self.settle()
+        for name, (_on, (qc, q)) in EXTRA_ON.items():
+            self.extras[name] = self.ask(qc, q, tries=2) == b"\x01"
+        return self.extras
 
     def ask(self, ctrl, cmd, data=b"\x0f", tries=3, wait=1.0):
         """One question, the data of its answer, or None."""
@@ -258,10 +299,16 @@ class Radar:
         """Call over and over: keeps the questions going and the answers coming."""
         now = time.monotonic()
         if now >= self._next:
-            self.port.write(frame(*Q[ROTATION[self._turn % len(ROTATION)]]))
+            turns = ROTATION_EXTRA if self.extras.get("heights") else ROTATION
+            name = turns[self._turn % len(turns)]
+            self.port.write(frame(*(Q.get(name) or Q_EXTRA[name])))
             self._turn += 1
-            self._next = now + POLL_S
+            # with the heights there is more to ask: a little faster, so the fall state is still asked twice a second
+            self._next = now + POLL_S * (0.67 if turns is ROTATION_EXTRA else 1.0)
         self.pump(timeout)
+        if self.on_tick and time.monotonic() - self._tick >= TICK_S:
+            self._tick = time.monotonic()
+            self.on_tick(self._tick)
 
     def quiet_s(self):
         """Seconds since the fall state was last heard (that is what matters, not just any byte)."""
@@ -403,7 +450,7 @@ def open_session(args):
     """A new folder, or the unfinished one for this same room and water."""
     base = results_dir(args.sim)
     os.makedirs(base, exist_ok=True)
-    tail = "_%s_water-%s" % (slug(args.place), args.water)
+    tail = "_%s%s_water-%s" % (slug(args.place), "-pilot" if args.pilot else "", args.water)
     if not args.new:
         for d in sorted(glob.glob(os.path.join(base, "*" + tail + "*")), reverse=True):
             try:
@@ -419,7 +466,7 @@ def open_session(args):
     while os.path.exists(d):
         d, k = "%s_%d" % (d0, k), k + 1
     os.makedirs(d)
-    s = {"place": args.place, "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
+    s = {"place": args.place + (" (pilot)" if args.pilot else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
          "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
          "plan": make_plan(args)}
     save_json(os.path.join(d, "session.json"), s)
@@ -430,8 +477,23 @@ class Recorder:
     """Every change goes to readings.jsonl; keeps the falls it saw for the trial in progress."""
     def __init__(self, radar, folder):
         self.path = os.path.join(folder, "readings.jsonl")
+        self.series = os.path.join(folder, "series.jsonl")
         self.trial, self.falls, self.radar = None, [], radar
-        radar.on_change = self.change
+        self.attempt, self.t0 = None, 0.0
+        radar.on_change, radar.on_tick = self.change, self.tick
+
+    def begin(self, n, attempt):
+        self.trial, self.attempt, self.t0 = n, attempt, time.monotonic()
+
+    def tick(self, now):
+        """HEIGHTS_V1: everything the radar says, twice a second. A value older than 3 s is written as unknown."""
+        r = self.radar
+        get = lambda k: r.state.get(k) if now - r.heard.get(k, -1e9) <= 3.0 else None
+        # these three are asked rarely and sent by the radar on change: the last word stands while it answers
+        keep = lambda k: r.state.get(k) if r.quiet_s() <= SILENT_S else None
+        append(self.series, {"n": self.trial, "try": self.attempt, "s": round(now - self.t0, 2) if self.trial else None,
+                             "fall": keep("fall"), "present": keep("present"), "motion": keep("motion"), "move": keep("move"),
+                             "heights": get("heights"), "track": get("track")}, sync=False)
 
     def change(self, name, old, new, at):
         append(self.path, {"at": stamp(), "t": round(at, 3), "trial": self.trial, "what": name, "from": old, "to": new},
@@ -509,8 +571,8 @@ def one_trial(radar, rec, t, args, first_of_kind):
         say("   NOW")
     before = len(rec.falls)
     t0 = time.monotonic()
-    rec.trial = t["n"]
     began = stamp()
+    rec.begin(t["n"], began)
     ticks = {"next": 60}
 
     def tick(left):
@@ -548,6 +610,8 @@ def one_trial(radar, rec, t, args, first_of_kind):
 
 
 def cmd_test(args):
+    if args.pilot:
+        args.empty_min, args.moves, args.drops, args.mat_falls = min(args.empty_min, 2), 4, 4, 4
     if args.mat_falls and args.water == "on":
         raise RadarError("Mat falls are only for a dry room. Run them with --water off.")
     folder, s, again = open_session(args)
@@ -557,10 +621,11 @@ def cmd_test(args):
     radar = connect(args)
     keep = {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity}
     got = radar.configure(keep, lambda m: say("  " + m))
+    extras = radar.switch_extras()
     if again:
         say("Carrying on with %s: %d of %d done." % (os.path.basename(folder), len(done), args.total))
     else:
-        s["settings"], s["box"] = got, box_facts()
+        s["settings"], s["box"], s["extras"] = got, box_facts(), extras
         save_json(os.path.join(folder, "session.json"), s)
         say("New test: %s, water %s, radar %d cm above the floor. %d trials." % (args.place, args.water, args.height, args.total))
     if args.sim:
@@ -591,7 +656,24 @@ def cmd_test(args):
         write_report(args.sim)
         give_back(results_dir(args.sim))
     say(report_text(args.sim))
+    if args.pilot and s.get("done"):
+        say("\n" + pilot_verdict([t for t in read_lines(trials) if t.get("ok")]))
     return 0
+
+
+def pilot_verdict(trials):
+    """PILOT_V1: can the dummy stand in for a person with THIS radar? Decided before the bathroom, not after."""
+    hit = lambda k: (sum(1 for t in trials if t["kind"] == k and t["alarms"]), sum(1 for t in trials if t["kind"] == k))
+    (d, dn), (m, mn) = hit("drop"), hit("mat")
+    if not mn:
+        return "NEXT: no adult mat falls were done, so nothing says whether a missed dummy means a missed person."
+    if m * 4 >= mn * 3 and d * 4 >= dn * 3:
+        return "NEXT: it finds the person and the dummy. Go on to the bathroom."
+    if m * 4 >= mn * 3:
+        return ("NEXT: it finds the person but often misses the dummy (%d of %d). A still dummy does not breathe, and this radar looks for people. "
+                "Do not count dummy drops as detections. Write this down: it is a real finding. Send the results before using the bathroom." % (d, dn))
+    return ("NEXT: it missed falls by a person (%d of %d found). Check that it lies flat, faces the floor and that the height is right, "
+            "then run the pilot again with --new. DFRobot's own test was at 270 cm. Send the results before using the bathroom." % (m, mn))
 
 
 # ------------------------------------------------------------------ the report
@@ -693,6 +775,11 @@ def write_report(sim):
             for t in s["trials"]:
                 w.writerow(dict(t, folder=s["folder"], place=s["place"], water=s["water"],
                                 height_cm=s["settings_wanted"]["height_cm"], simulated=s["simulated"]))
+    try:                                               # the numbers above are safe whatever happens here
+        import radar_charts
+        radar_charts.write(sim)
+    except Exception as e:
+        say("The charts could not be made (%s: %s). The numbers are saved." % (type(e).__name__, e))
 
 
 def cmd_report(args):
@@ -761,6 +848,7 @@ def cmd_check(args):
     else:
         got = r.configure({"height_cm": args.height}, lambda m: say("          " + m))
         ok("fall detection, %d cm above the floor, waits %d s, sensitivity %d" % (got["height_cm"], got["fall_s"], got["sensitivity"]))
+    extras = r.switch_extras()
     bad0 = r.parser.bad
     run_for(r, args.seconds)
     bad = r.parser.bad - bad0
@@ -771,6 +859,14 @@ def cmd_check(args):
         r.port.close()
         return 1
     ok("readings arrive (%d damaged in %d s)" % (bad, args.seconds))
+    if extras.get("heights") and "heights" in r.heard:
+        ok("height bands arrive: each drop can be drawn")
+    else:
+        say("  [ -- ]  This radar gives no height bands. The tests still work; the charts show movement only.")
+    d = r.ask(*Q_EXTRA["measured_height_cm"], tries=1)
+    own, told = number(d) if d else None, args.height or got.get("height_cm")
+    if own and told and 100 <= own <= 400 and abs(own - told) > 30 and args.height is not None:
+        say("  [ -- ]  The radar itself measures %d cm, you said %d. On a table that is normal. On the ceiling, measure again." % (own, told))
     if bad > 5:
         say("  [FIX ]  Too many damaged messages (%d). Shorten or re-solder the TX, RX and GND wires." % bad)
     say("          now: " + describe(r.state))
@@ -779,16 +875,19 @@ def cmd_check(args):
 
 
 def describe(st):
-    return "%s, %s, movement %s of 100, %s" % (
+    h = st.get("heights")
+    bands = "" if not h or not h[0] else ", heights low to high %d/%d/%d/%d%%" % h[1:]
+    return "%s, %s, movement %s of 100, %s%s" % (
         {1: "person in view", 0: "nobody in view"}.get(st.get("present"), "person: unknown"),
         {0: "no motion", 1: "still", 2: "moving"}.get(st.get("motion"), "motion: unknown"),
-        st.get("move", "?"), {0: "no fall", 1: "FALL"}.get(st.get("fall"), "fall: unknown"))
+        st.get("move", "?"), {0: "no fall", 1: "FALL"}.get(st.get("fall"), "fall: unknown"), bands)
 
 
 def cmd_watch(args):
     r = connect(args)
     if args.height is not None:
         r.configure({"height_cm": args.height}, say)
+    r.switch_extras()
     say("Press Control-C to stop.")
     last, shown = None, 0.0
     try:
@@ -983,6 +1082,7 @@ def parser():
     t.add_argument("--moves", type=int, default=10)
     t.add_argument("--drops", type=int, default=10)
     t.add_argument("--mat-falls", type=int, default=0, help="controlled falls by an adult volunteer, dry room only")
+    t.add_argument("--pilot", action="store_true", help="the short first test in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls")
     t.add_argument("--new", action="store_true", help="start again instead of carrying on")
     t.add_argument("--move-s", type=float, default=30, help=argparse.SUPPRESS)
     t.add_argument("--fall-window-s", type=float, default=45, help=argparse.SUPPRESS)

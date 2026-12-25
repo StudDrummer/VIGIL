@@ -85,6 +85,7 @@ def test_downloads_are_all_or_nothing():
     assert code == 0 and "keeping the copy" in out, out
     put(before[:len(before) // 2] + "\n(((", web, "vigil_radar.py")                # half a file arrived
     put(rd(ROOT, "relay/radar/radar_sim.py"), web, "radar_sim.py")
+    put(rd(ROOT, "relay/radar/radar_charts.py"), web, "radar_charts.py")          # RADAR_CHARTS_V1
     put(rd(SETUP), web, "radar_setup.sh")
     code, out = sh(r, script=inst, VIGIL_RAW="file://" + web)
     assert "keeping the copy" in out and rd(r, "opt/vigil-radar/vigil_radar.py") == before, out

@@ -7,6 +7,12 @@ so the next session (person or agent) can start from here instead of from memory
 Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
+## Bathroom radar, ready for the sensor (2026-12-25, main only)
+- HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
+- Order on the day: check, pilot in a dry room, bathroom with water off, bathroom with water on, copy the results.
+- A user on DFRobot's forum got no falls at 2.2 m at full sensitivity, and DFRobot's own test was at 2.7 m: mount it as high as possible.
+- Tests: test_radar.py, test_radar_charts.py, test_radar_setup.py (pretend sensor). No real C1001 has been connected yet.
+
 ## State (2026-12-25, shipped to stable that afternoon)
 "Fix everything on the not-perfect-yet list", app build 31. Each item has a marker in the code and a test.
 - FALL_FOLLOW_V1, BED_FALL_V1 (activity_monitor.py, tests/test_fall_follow.py). Found by replaying 160 public clips

@@ -19,7 +19,7 @@ DST="$ROOT/opt/vigil-radar"
 UNIT="$ROOT/etc/systemd/system/vigil-radar.service"
 BOOT="$ROOT/boot/firmware"; [ -f "$BOOT/config.txt" ] || BOOT="$ROOT/boot"
 CFG="$BOOT/config.txt"; CMD="$BOOT/cmdline.txt"
-FILES="vigil_radar.py radar_sim.py radar_setup.sh"
+FILES="vigil_radar.py radar_sim.py radar_charts.py radar_setup.sh"
 A="# VIGIL radar begin"; Z="# VIGIL radar end"
 ok()  { echo "  [ OK ]  $*"; }
 fix() { echo "  [FIX ]  $*"; }
@@ -91,7 +91,7 @@ EOF
     elif curl -fsSL --retry 5 --retry-delay 2 --max-time 60 "$RAW/$f" -o "$DST/$f.new"; then GOT=$((GOT+1)); fi
   done
   # all or nothing: never a new program with an old helper, never one that does not even start
-  if [ "$GOT" = 3 ] && python3 -m py_compile "$DST/vigil_radar.py.new" "$DST/radar_sim.py.new" 2>/dev/null && bash -n "$DST/radar_setup.sh.new"; then
+  if [ "$GOT" = 4 ] && python3 -m py_compile "$DST/vigil_radar.py.new" "$DST/radar_sim.py.new" "$DST/radar_charts.py.new" 2>/dev/null && bash -n "$DST/radar_setup.sh.new"; then
     for f in $FILES; do mv -f "$DST/$f.new" "$DST/$f"; chmod 755 "$DST/$f"; done
     ok "radar program installed"
   else

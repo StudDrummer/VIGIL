@@ -18,6 +18,7 @@ IO1 and IO2 stay empty: the same information arrives over TX. Always unplug the 
 
 - `radar_setup.sh`: turns the pins on, once (`--undo` puts everything back; `--live-on` / `--live-off` for real alerts).
 - `vigil_radar.py`: `check`, `watch`, `test`, `report`, `live`. Python's standard library only.
+- `radar_charts.py`: `charts.html`, `chart-*.svg`, `summary.json` and `roommap.txt`, made after every test and by `report`.
 - `radar_sim.py`: a pretend sensor for the tests and for rehearsing (`--sim`).
 
 ## Rules
@@ -27,6 +28,17 @@ IO1 and IO2 stay empty: the same information arrives over TX. Always unplug the 
 - Different rooms, water, heights and settings are never added together. Simulated results are kept apart and labelled.
 - `live` keeps a fall it could not send on the card and tries until it gets through. Its heartbeat means the radar
   itself is answering, not only the box.
+
+- `test --pilot` comes first, in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls. It says whether the dummy
+  can stand in for a person with this radar. If it cannot, dummy drops are not counted as detections.
+- The room map rule at the top of `radar_charts.py` was fixed on 2026-12-25, before the sensor arrived. Do not change it after seeing data.
+
+## Height bands (Dec 2026)
+
+The C1001's messages match the MicRadar R60AFD1 module, whose manual documents more than DFRobot does: message 83 0E / 83 8E
+gives the number of points and their share at 0-0.5, 0.5-1, 1-1.5 and 1.5-2 m. DFRobot's library reads the same answer as an
+x and y position; here the two are told apart by length. NOT confirmed on a real C1001 yet: `check` says whether they arrive,
+and everything else works without them. The same manual: 4.9-6 V, at least 200 mA; keep a flat, non-metal cover 2-5 mm from the antenna.
 
 ## Known from the maker's code (Dec 2026)
 
