@@ -477,3 +477,15 @@ Decision: yes, after 15 seconds, with wording that says it may have been on purp
   standing height is remembered; the pilot's count of false alarms of this kind should decide, not a guess.
 - Homes where people sit on the floor every day (common in India) will see more of these. Count them there first.
 
+## 2026-12-25: which pose model (43 lab clips, one person, one room)
+| Model | Falls (night) | Falls (day) | Seen while falling, night | Extra track ids, night + day | p95 ms, night / day |
+|---|---|---|---|---|---|
+| YOLOv8n (today) | 12/13 | 11/12 | 80% | 35 + 44 | 76 / 92 |
+| YOLO26n engine | 11/13 | 12/12 | 60% | 33 + 52 | 67 / 76 |
+| YOLO26s engine | 11/13 | 12/12 | 91% | 25 + 39 | 87 / 88 |
+| **YOLO11m** (.pt, half) | **13/13** | **12/12** | **98%** | **12 + 7** | 90 / 105 |
+| YOLO26m (.pt, half) | 13/13 | 12/12 | 96% | 26 + 24 | 88 / 104 |
+
+Measured with rules c8101e7 and the live camera running at the same time. The m models ran in PyTorch; engines are several times
+faster on this board (Ultralytics' Jetson guide; arXiv 2609.13551), hence tools/switch_model.py. An independent small test also
+found YOLO11m surer about lying people than YOLO26m (0.89 against 0.61, 3 pictures).

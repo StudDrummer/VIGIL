@@ -864,6 +864,8 @@ class FallDetector:
         self.seat_last = 0.0
         self.seat_alerted = False
         self.stood_h = None                   # SEAT_SLIDE_V1: how tall they were when last on their feet
+        self.torsos = deque(maxlen=60)        # HEIGHT_KEPT_V1: upper body length, until they are seen standing
+        self.seat_rise = deque(maxlen=60)     # HEIGHT_KEPT_V1: hips above the ankles while low down, share of height
         self.reason = ""
         # FALL_EPISODE_V1: where this person is, and how long they have clearly been on their feet
         self.cx = self.cy = None
@@ -902,6 +904,8 @@ class FallDetector:
     SEAT_WIN = 1.5
     SEAT_HOLD_S = 15.0        # and they stay sitting on the floor this long
     SEAT_LEVEL = 0.16         # hips within this of the ankles' level = sitting on the floor
+    SEAT_CROUCH = 0.10        # HEIGHT_KEPT_V1: hips clearly above the ankles may be a crouch: SOFT_HOLD_S, not SEAT_HOLD_S
+    HEIGHT_PER_TORSO = 2.75   # standing height / shoulder-to-hip length (lab recordings: middle half 2.75 to 3.5)
     FLAT_RATIO = 0.38         # lying seen end-on: shorter than this share of standing height
     FLAT_HIP = 0.17           # with the hips this close to the lowest point
 
@@ -1077,7 +1081,11 @@ class FallDetector:
         top, bot = float(pts[:, 1].min()), float(pts[:, 1].max())
         hip_y = self._hip_y(kp)
         H_ref = self._standing_h(now)
-        H_seat = max(H_ref or 0.0, self.stood_h or 0.0) or None      # SEAT_SLIDE_V1: for sitting on the floor only
+        # HEIGHT_KEPT_V1: never seen on their feet yet (in a chair when VIGIL started): judged from their upper body
+        if self.stood_h is None and ang is not None and ang < 20.0 and aspect < self.UP_ASPECT:
+            self.torsos.append((float(kp[11][1]) + float(kp[12][1]) - float(kp[5][1]) - float(kp[6][1])) / 2.0)
+        _guess = self.HEIGHT_PER_TORSO * float(np.median(self.torsos)) if len(self.torsos) >= 10 else 0.0
+        H_seat = max(H_ref or 0.0, self.stood_h or _guess) or None   # SEAT_SLIDE_V1: for sitting on the floor only
         flat = False
         seated_floor = False
         if H_ref and hip_y is not None and not legs_up:
@@ -1117,17 +1125,20 @@ class FallDetector:
         except Exception:
             self.at_side = False
         if self.state == "falling":
-            self.soft[0] += self._held_posture(kp, ang, aspect, H_ref)
+            self.soft[0] += self._held_posture(kp, ang, aspect, H_seat)      # HEIGHT_KEPT_V1: not forgotten after 8 s
             self.soft[1] += 1
         if seated_floor and not in_zone:
             if self.seat_since is None and self._fast_drop(now, H_seat):
                 self.seat_since = now
+                self.seat_rise.clear()
             if self.seat_since is not None:
                 self.seat_last = now
+                self.seat_rise.append((self._ankle_y(kp) - hip_y) / H_seat)
         elif self.seat_since is not None and now - self.seat_last > 3.0:
             self.seat_since = None
             self.seat_alerted = False
-        if (self.seat_since is not None and not self.seat_alerted and now - self.seat_since >= self.SEAT_HOLD_S
+        if (self.seat_since is not None and not self.seat_alerted and now - self.seat_since >= (
+                self.SOFT_HOLD_S if np.median(self.seat_rise) > self.SEAT_CROUCH else self.SEAT_HOLD_S)
                 and now - self.last_alert > FALL_COOLDOWN_SEC):
             self.seat_alerted = True
             self.last_alert = now
@@ -2058,6 +2069,61 @@ def _start_stall_watchdog(src):
     threading.Thread(target=_watch, daemon=True, name="stall-watchdog").start()
 
 
+# POSE_SAFE_V1: another pose model is only ever an extra. If it does not load, does not give 17 body points, or the
+# program keeps restarting with it, the camera goes back to the model it always had, by itself. Watching comes first.
+SAFE_MODEL = "yolov8n-pose.pt"
+MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pose_model.txt")   # written by tools/switch_model.py
+MODEL_STARTS = 4                 # this many starts ...
+MODEL_STARTS_S = 900.0           # ... within 15 minutes: that model is not used
+
+
+def _chosen_model(path=None):
+    """The model to use: VIGIL_POSE_MODEL, else the one tools/switch_model.py chose, else the usual one."""
+    if os.environ.get("VIGIL_POSE_MODEL"):
+        return os.environ["VIGIL_POSE_MODEL"]
+    try:
+        with open(path or MODEL_FILE) as f:
+            return f.read().strip() or SAFE_MODEL
+    except OSError:
+        return SAFE_MODEL
+
+
+def _too_many_starts(now=None, path=None):
+    """Notes this start; True if the program has been starting over and over."""
+    path, now = path or MODEL_FILE + ".starts", time.time() if now is None else now
+    try:
+        with open(path) as f:
+            old = [float(x) for x in f.read().split()]
+    except (OSError, ValueError):
+        old = []
+    old = [t for t in old if 0 <= now - t < MODEL_STARTS_S] + [now]
+    try:
+        with open(path, "w") as f:
+            f.write(" ".join("%.0f" % t for t in old[-20:]))
+    except OSError:
+        pass
+    return len(old) >= MODEL_STARTS
+
+
+def _load_pose_model(name, load=None):
+    """The pose model, tried on an empty picture first. Never leaves the camera without one."""
+    load = load or (lambda n: YOLO(n, task="pose"))
+    if name != SAFE_MODEL:
+        try:
+            if _too_many_starts():
+                raise RuntimeError("the camera program restarted %d times in 15 minutes with it" % MODEL_STARTS)
+            if name.endswith(".engine") and not os.path.exists(name):
+                raise RuntimeError("the file is missing")
+            model = load(name)
+            r = model.predict(np.zeros((720, 1280, 3), np.uint8), verbose=False)[0]
+            if r.keypoints is None or tuple(r.keypoints.data.shape[1:]) != (17, 3):
+                raise RuntimeError("it does not give 17 body points")
+            return model
+        except Exception as e:
+            print("[POSE] %s cannot be used (%s). Using %s" % (os.path.basename(name), str(e)[:200], SAFE_MODEL), flush=True)
+    return load(SAFE_MODEL)
+
+
 _PF = {"n": 0, "loop": 0.0, "inf": 0.0, "plot": 0.0, "prev": None, "t_inf": 0.0, "t_plot": 0.0}
 
 
@@ -2066,7 +2132,7 @@ def main():
     parser.add_argument("--source",default=os.environ.get("VIGIL_RTSP_URL"),
                         help="Camera source (RTSP URL or device index). Falls back to VIGIL_RTSP_URL env var so credentials don't have to be passed on the command line.")
     parser.add_argument("--server",default=DEFAULT_SERVER)
-    parser.add_argument("--model",default=MODEL_PATH)
+    parser.add_argument("--model",default=_chosen_model())
     parser.add_argument("--debug",action="store_true")
     parser.add_argument("--room-id", default="room_1",
                         help="Room identifier for multi-camera setups")
@@ -2075,7 +2141,7 @@ def main():
         print("[FATAL] No --source given and VIGIL_RTSP_URL not set"); sys.exit(1)
 
     print(f"[INIT] Loading model: {args.model}")
-    model=YOLO(args.model)
+    model=_load_pose_model(args.model)
     src=int(args.source) if args.source.isdigit() else args.source
     print(f"[INIT] Opening source: {_no_login(src)}")
     cap=ThreadedCapture(src)

@@ -5,6 +5,7 @@
 #
 #   bash ~/VIGIL/tools/export_engines.sh                 # engine of today's model (same accuracy, 3-5x faster)
 #   bash ~/VIGIL/tools/export_engines.sh --with-yolo26   # also YOLO26 n and s
+#   bash ~/VIGIL/tools/export_engines.sh --only yolo11m-pose.pt   # just this one (tools/switch_model.py uses it)
 #
 # Everything is built in a separate Python (~/vigil-models, made on first run, using the Jetson's own
 # torch and TensorRT), so the Python the camera service runs gets no new or upgraded packages.
@@ -67,6 +68,7 @@ PY="$VENV/bin/python3"
 
 MODELS="yolov8n-pose.pt"
 [ "${1:-}" = "--with-yolo26" ] && MODELS="$MODELS yolo26n-pose.pt yolo26s-pose.pt"
+[ "${1:-}" = "--only" ] && [ -n "${2:-}" ] && MODELS="$2"
 for m in $MODELS; do
   export_one "$PY" "$m" || echo "  could not build ${m%.pt}.engine (see the error above)"
 done

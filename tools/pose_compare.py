@@ -144,7 +144,7 @@ def decide(base, other, budget_ms=1000.0 / 12):
         reasons.append("misses %d fall(s) the current model caught" % (base["caught"] - other["caught"]))
     if other["quiet"] < base["quiet"]:
         reasons.append("%d more false alarm(s)" % (base["quiet"] - other["quiet"]))
-    if other["p95"] > budget_ms:
+    if other["p95"] > max(budget_ms, base["p95"]):     # SWITCH_MODEL_V1: never slower than today's, measured the same way
         reasons.append("p95 %.0f ms is over the %.0f ms a frame that 12 fps allows" % (other["p95"], budget_ms))
     return (not reasons), reasons
 
@@ -248,6 +248,7 @@ def main():
     imgsz = arg("--imgsz")
     only = arg("--only")                            # day or night
     save = arg("--save")                            # one model, its result into this file
+    table = arg("--json")                           # SWITCH_MODEL_V1: the whole table into this file, for switch_model.py
     options = [x for k, v in (("--tracker", tracker), ("--imgsz", imgsz), ("--only", only)) if v for x in (k, v)]
     if imgsz:
         imgsz = [int(x) for x in imgsz.split(",")] if "," in imgsz else int(imgsz)
@@ -267,6 +268,10 @@ def main():
             rules = f.read()                        # new fall rules: measure again
         summary = apart(models, [[os.path.basename(c) for c in clips], zones, tracker, imgsz, rules], options)
         report(summary)
+        if table:
+            with open(table, "w") as f:
+                json.dump({m: {k: summary[m][k] for k in ("caught", "falls", "quiet", "ordinary", "p50", "p95")}
+                           for m in summary}, f)
         if summary and models[0] not in summary:
             print("\nToday's model (%s) was not measured, so no switch can be decided from this table." % models[0])
         return

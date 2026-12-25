@@ -70,6 +70,15 @@ Wi-Fi never appeared. Fixed, with what was found on the way:
 - Names in the dark: VIGIL answered "Not sure" because clothes and body looked the same for two family members in infrared. Not fixed.
   The odd saved heights (25.0) are stored but not used to recognise anyone.
 - The owner does not want another day lab until everything that can be tested without him is done.
+- 2026-12-25, after the model comparison (43 clips, 5 models; body points kept, so rules are now tried offline on all of them):
+  - HEIGHT_KEPT_V1: standing height was also forgotten after 8 s when judging kneeling, and never known for someone already in a
+    chair when VIGIL started. A crouch (hips clearly above the ankles) now gets 20 s, sitting on the floor 15 s.
+    Falls caught / ordinary left alone, before -> after: YOLO11m 25/25, 10 -> 14 of 18; today's YOLOv8n 23 -> 24 of 25, 11 -> 13 of 18.
+    Still alerting: sitting on the floor fast and staying, lying on the floor to stretch. Long kneeling with the head down may too.
+  - Best model: YOLO11m (every fall, day and night; loses the person least). Not proven yet: speed and memory as an engine.
+  - SWITCH_MODEL_V1: `python3 ~/VIGIL/tools/switch_model.py` on the Jetson builds, tests, switches and watches it, and goes back by
+    itself. `--undo` goes back by hand. POSE_SAFE_V1: the camera program falls back to yolov8n-pose.pt if the chosen model fails.
+  - App build 30: wording for "went down quickly and is still sitting there".
 - Open: the Tapo camera password was in old camera logs on the Jetson and in lab files: to be changed.
 
 ### 2026-12-24: day lab results and fixes (LAB_1224_V1)
