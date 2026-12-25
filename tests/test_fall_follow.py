@@ -11,6 +11,19 @@ FALL = [("stand", 4), ("lie", 0.7), ("lie", 12)]
 QUIET = [("stand", 4), ("sit_chair", 1.5), ("sit_chair", 12)]
 
 
+class Tensor(np.ndarray):
+    """What the camera code uses of a torch tensor (the test machine has no torch)."""
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return np.asarray(self)
+
+
+def tensor(x):
+    return np.asarray(x).view(Tensor)
+
+
 def seq(steps, seed, x0, fps=8.0):
     return list(T.fall_sim.sequence(steps, fps=fps, seed=seed, x0=x0))
 
@@ -76,12 +89,11 @@ def test_clothes_on_a_hook_do_not_reset_the_fall():
 
 def test_unsure_about_the_shape_on_the_floor():
     """Below the usual certainty a shape counts only where someone was just seen going down."""
-    import torch
     def result(k, conf, num):
         p = k[k[:, 2] > .2]
         b = [p[:, 0].min(), p[:, 1].min(), p[:, 0].max(), p[:, 1].max()]
-        return types.SimpleNamespace(orig_shape=T.SHAPE, keypoints=types.SimpleNamespace(data=torch.tensor(np.array([k], np.float32))),
-                                     boxes=types.SimpleNamespace(id=None if num is None else torch.tensor([num]), conf=torch.tensor([conf]), xyxy=torch.tensor(np.array([b], np.float32))))
+        return types.SimpleNamespace(orig_shape=T.SHAPE, keypoints=types.SimpleNamespace(data=tensor(np.array([k], np.float32))),
+                                     boxes=types.SimpleNamespace(id=None if num is None else tensor([num]), conf=tensor([conf]), xyxy=tensor(np.array([b], np.float32))))
 
     def go(steps, sure_until, seed):
         T.reset(); am._GHOST_SEEN.clear(); c = T.Client(); t0 = T.CLOCK[0]; n = 0
