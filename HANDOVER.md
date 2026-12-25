@@ -9,6 +9,8 @@ night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
+- SHORT_TEST_V1: `test --quick`, because the owner will not run the shower for 35 minutes. Sensor and wires both arrive 2026-12-27.
+  home02 rehearsed 2026-12-25: works, but its power dips and Wi-Fi is -85 dBm: official 5 V 2.5 A supply and move it first.
 - Order on the day: check, pilot in a dry room, bathroom with water off, bathroom with water on, copy the results.
 - A user on DFRobot's forum got no falls at 2.2 m at full sensitivity, and DFRobot's own test was at 2.7 m: mount it as high as possible.
 - Tests: test_radar.py, test_radar_charts.py, test_radar_setup.py (pretend sensor). No real C1001 has been connected yet.

@@ -163,6 +163,39 @@ def test_guided_test_counts_right():
     s.stop()
 
 
+def test_short_test():
+    """SHORT_TEST_V1: one ordinary shower's worth of water. A found drop ends early; a miss still gets its whole window."""
+    s = radar_sim.start()
+    old = dict(vr.SHORT)
+    vr.SHORT.update(empty={"off": 0.01, "on": 0.01}, move_s=0.4, fall_window_s=1.5, after_s=0.2, count_s=0, leave_s=0)
+    clear = lambda: later(s, 0, fall=0)
+    cmd = ["test", "--port", s.path, "--place", "short", "--water", "on", "--height", "244", "--quick"]
+    try:
+        code, out, _ = run(cmd, [""] + ["", ""] * 5 + [lambda: (clear(), later(s, 0.3, fall=1))[1], "", clear, ""])
+        assert "Stopped after 8 of 14" in out, out                          # empty, 5 movements, 2 drops, then the Wi-Fi went
+        # it carries on as a short test, and never mixes with a long one of the same room
+        code, out, _ = run([x for x in cmd if x != "--quick"], [])
+        assert "New test" in out, out
+        code, out, _ = run(cmd, ["", ""] * 6)
+        assert "8 of 14 done" in out and "All 14 trials done" in out, out
+    finally:
+        vr.SHORT.clear(); vr.SHORT.update(old)
+    got = [x for x in vr.sessions(False) if x["place"] == "short" and x.get("quick")]
+    assert len(got) == 1, got
+    drops = [t for t in got[0]["trials"] if t["kind"] == "drop"]
+    assert [bool(t["alarms"]) for t in drops[:2]] == [True, False], drops[:2]
+    assert drops[0]["recorded_s"] < 1.2 and drops[1]["recorded_s"] >= 1.4, drops[:2]
+    s.stop()
+
+
+def test_short_test_water_time():
+    """The promise in the guide: the shower runs about as long as one shower, even if every drop is missed."""
+    q = vr.SHORT
+    wet = q["leave_s"] + q["empty"]["on"] * 60 + q["moves"] * (q["count_s"] + q["move_s"]) + q["drops"] * (q["count_s"] + q["fall_window_s"])
+    assert wet <= 9.5 * 60, wet
+    assert q["moves"] >= 5 and q["drops"] >= 5 and q["empty"]["on"] * 60 >= 45      # what ROOM_MAP_V1 needs
+
+
 def test_stop_and_carry_on():
     s = radar_sim.start()
     cmd = ["test", "--port", s.path, "--place", "hall", "--water", "on", "--moves", "1", "--drops", "2"] + FAST

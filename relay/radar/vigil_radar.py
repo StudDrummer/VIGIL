@@ -432,11 +432,21 @@ TEXT = {"empty": "EMPTY ROOM. Everyone leaves and the door stays as it will be i
         "mat": "MAT FALL by an adult volunteer. Dry room, thick mat, second person watching. Stay down 15 seconds."}
 
 
+# SHORT_TEST_V1, decided 2026-12-25 before any real data: the shower runs about as long as one shower. Everyday movements and
+# drops keep the numbers ROOM_MAP_V1 needs (5 or more). A drop stops recording once the radar has found it; a missed one
+# keeps its whole window, so a slow answer is never cut off and called a miss sooner than another.
+SHORT = {"empty": {"off": 2, "on": 1}, "moves": 5, "drops": 8, "move_s": 20, "fall_window_s": 40, "after_s": 3,
+         "count_s": 3, "leave_s": 20}
+# the five that look most like a fall come first in the short test: sitting, bending, crouching, kneeling, a dropped towel
+SHORT_MOVES = [1, 3, 4, 5, 6]
+
+
 def make_plan(args):
     plan = []
     if args.empty_min > 0:
         plan.append({"kind": "empty", "what": "empty room, water %s" % args.water, "seconds": args.empty_min * 60})
-    plan += [{"kind": "move", "what": MOVES[i % len(MOVES)], "seconds": args.move_s} for i in range(args.moves)]
+    order = SHORT_MOVES if args.quick else range(len(MOVES))
+    plan += [{"kind": "move", "what": MOVES[order[i % len(order)]], "seconds": args.move_s} for i in range(args.moves)]
     plan += [{"kind": "drop", "what": "dummy dropped on the mat", "seconds": args.fall_window_s} for _ in range(args.drops)]
     plan += [{"kind": "mat", "what": "adult volunteer, controlled fall on the mat", "seconds": args.fall_window_s} for _ in range(args.mat_falls)]
     return [dict(p, n=i + 1) for i, p in enumerate(plan)]
@@ -458,7 +468,7 @@ def open_session(args):
                     s = json.load(f)
             except (OSError, ValueError):
                 continue
-            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height:
+            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height or bool(s.get("quick")) != bool(args.quick):
                 continue
             return d, s, True
     d0 = d = os.path.join(base, time.strftime("%Y-%m-%d_%H%M") + tail)
@@ -467,7 +477,7 @@ def open_session(args):
         d, k = "%s_%d" % (d0, k), k + 1
     os.makedirs(d)
     s = {"place": args.place + (" (pilot)" if args.pilot else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
-         "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
+         "quick": bool(args.quick), "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
          "plan": make_plan(args)}
     save_json(os.path.join(d, "session.json"), s)
     return d, s, False
@@ -505,14 +515,14 @@ class Recorder:
 SILENT_S = 5.0
 
 
-def run_for(radar, seconds, tick=None):
-    """Listen for this long. Returns (seconds the radar was silent, share of the time it saw a person)."""
+def run_for(radar, seconds, tick=None, enough=None):
+    """Listen for this long, or until enough() says so. Returns (seconds the radar was silent, share of the time it saw a person)."""
     t0 = last = time.monotonic()
     silent = seen = heard = 0.0
     told = False
     while True:
         now = time.monotonic()
-        if now - t0 >= seconds:
+        if now - t0 >= seconds or (enough and enough()):
             break
         radar.step()
         after = time.monotonic()
@@ -552,7 +562,7 @@ def one_trial(radar, rec, t, args, first_of_kind):
     if t["kind"] == "move":
         say("   " + t["what"])
     if t["kind"] == "empty":
-        a = ask_person("   Press Enter, then leave. It records for %d minutes by itself. " % round(t["seconds"] / 60))
+        a = ask_person("   Press Enter, then leave. It records for %d minute%s by itself. " % (round(t["seconds"] / 60), "" if round(t["seconds"] / 60) == 1 else "s"))
     else:
         a = ask_person("   Press Enter when ready (q to stop for now). ")
     if a.lower() == "q":
@@ -579,10 +589,12 @@ def one_trial(radar, rec, t, args, first_of_kind):
         if t["kind"] == "empty" and t["seconds"] - left >= ticks["next"]:
             say("   %d min left" % round(left / 60))
             ticks["next"] += 60
-    silent, seen = run_for(radar, t["seconds"], tick)
+    found = lambda: len(rec.falls) > before and time.monotonic() - rec.falls[before] >= SHORT["after_s"]
+    silent, seen = run_for(radar, t["seconds"], tick, found if args.quick and t["kind"] in ("drop", "mat") else None)
+    recorded = time.monotonic() - t0
     rec.trial = None
     hits = [f - t0 for f in rec.falls[before:]]
-    out = {"n": t["n"], "kind": t["kind"], "what": t["what"], "at": began, "seconds": t["seconds"],
+    out = {"n": t["n"], "kind": t["kind"], "what": t["what"], "at": began, "seconds": t["seconds"], "recorded_s": round(recorded, 1),
            "alarms": len(hits), "first_alarm_s": round(hits[0], 1) if hits else None,
            "person_seen": round(seen, 3), "radar_silent_s": round(silent, 1), "started_during_old_fall": stuck, "ok": True, "note": ""}
     if silent > max(5.0, 0.1 * t["seconds"]):
@@ -610,8 +622,11 @@ def one_trial(radar, rec, t, args, first_of_kind):
 
 
 def cmd_test(args):
+    if args.quick:
+        args.empty_min, args.moves, args.drops = SHORT["empty"][args.water], SHORT["moves"], SHORT["drops"]
+        args.move_s, args.fall_window_s, args.count_s, args.leave_s = (SHORT[k] for k in ("move_s", "fall_window_s", "count_s", "leave_s"))
     if args.pilot:
-        args.empty_min, args.moves, args.drops, args.mat_falls = min(args.empty_min, 2), 4, 4, 4
+        args.empty_min, args.moves, args.drops, args.mat_falls = min(args.empty_min, 1 if args.quick else 2), 4, 4, 4
     if args.mat_falls and args.water == "on":
         raise RadarError("Mat falls are only for a dry room. Run them with --water off.")
     folder, s, again = open_session(args)
@@ -1083,6 +1098,7 @@ def parser():
     t.add_argument("--drops", type=int, default=10)
     t.add_argument("--mat-falls", type=int, default=0, help="controlled falls by an adult volunteer, dry room only")
     t.add_argument("--pilot", action="store_true", help="the short first test in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls")
+    t.add_argument("--quick", action="store_true", help="the short version: about 10 minutes a room, the shower on for about 9")
     t.add_argument("--new", action="store_true", help="start again instead of carrying on")
     t.add_argument("--move-s", type=float, default=30, help=argparse.SUPPRESS)
     t.add_argument("--fall-window-s", type=float, default=45, help=argparse.SUPPRESS)

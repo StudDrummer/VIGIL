@@ -31,6 +31,9 @@ IO1 and IO2 stay empty: the same information arrives over TX. Always unplug the 
 
 - `test --pilot` comes first, in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls. It says whether the dummy
   can stand in for a person with this radar. If it cannot, dummy drops are not counted as detections.
+- `test --quick` (SHORT_TEST_V1, decided 2026-12-25 before any data): 5 movements and 8 drops, about 10 minutes a room, shower on for
+  8 to 11. A drop stops recording 3 s after the radar finds it; a miss keeps its whole 40 s. With `--pilot`: about 7 minutes.
+  Short and long tests of one room are never continued as each other. 8 of 8 still only means 68 to 100%.
 - The room map rule at the top of `radar_charts.py` was fixed on 2026-12-25, before the sensor arrived. Do not change it after seeing data.
 
 ## Height bands (Dec 2026)
