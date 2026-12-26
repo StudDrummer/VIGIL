@@ -283,14 +283,17 @@ Cloud:
 2. Bathroom sensor arrives 2026-12-27: check, dry room, water off, water on (relay/radar/README.md). No live radar alerts until
    the results have been read.
 3. Two-week home run, scored with tools/weekly_numbers.py: at most one false fall alert a week.
-4. The vigil-cloud machine's Tailscale sign-in expires in May 2027 and would cut off the home Jetson camera: turn key expiry
-   off for it, or sign it in again before then.
+4. From 2027-01-18, after the home run and before a box goes to anyone else's home (so nothing changes under the run). In order:
+   a. /internal/push in its own process, so a busy live picture can never slow an alert down.
+   b. Signed updates: a box installs only what the owner signed, so a stolen GitHub login is not enough.
+   c. A second step for the admin sign-in (needs an app build).
+   If the run starts late, this moves with it. A few days on home01 and home02 before the February homes.
 5. Before money changes hands: YOLOv8 is AGPL-3.0. A closed-source paid product needs an Ultralytics licence, or another model
    (docs/MODEL_RESEARCH.md lists Apache-2.0 ones). An adult family home in Washington must follow WAC 388-76-10725: the resident
    asks and agrees, a roommate agrees in writing, an end date is agreed, and it is reviewed and signed every quarter.
 6. Owner decisions still open: talk through the camera, Apple Critical Alerts, "privacy time" the person being watched controls,
-   nightly backups and how long to keep them, a second step for the admin sign-in, which licence the code has.
-7. Later work: native navigation on its own branch; signed updates; /internal/push in its own process; the unused helpers in
+   nightly backups and how long to keep them, which licence the code has.
+7. Later work: native navigation on its own branch; the unused helpers in
    activity_monitor.py (dedup_persons, smoothed_person_count, select_main_person, px_to_m).
 
 ## What failed before (do not repeat)
