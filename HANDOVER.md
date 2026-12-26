@@ -24,8 +24,8 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - Tests changed because the behaviour changed on purpose: where a second person joined with the card's code they now use an invite
   (test_gateway_accounts, test_rooms_privacy, test_site_settings, test_responder, test_apple_push). test_multi_camera_box: two
   pretend cameras had the same card code.
-- Running on the live cloud and both real boxes since 2026-12-26. Not tried yet: a real invite from one iPhone to another,
-  `walled_off.sh` on a real box, lost-box on a real box. Owner still to do: GitHub two-step, Tapo password.
+- Running on the live cloud and both real boxes since 2026-12-26. `walled_off.sh` on home01 says WALLED OFF, GitHub
+  two-step is on, a first real invite was sent. Not tried yet: lost-box on a real box. Owner still to do: Tapo password.
 
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
