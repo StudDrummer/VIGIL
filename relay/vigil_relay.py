@@ -302,6 +302,43 @@ def wait_for_turn(cfg, ip, leave):
     return False
 
 
+# BOX_KEY_V1: a secret this box makes by itself, the first time it runs. It is in no settings file and on no card,
+# so a copy of the settings cannot pass for this box. Without it (a full or broken memory card) the box still sends
+# its video; only its reports may be refused.
+KEY_FILE = os.path.join(STATE_DIR, "box.key")
+_KEY = {"value": None, "refused": 0.0}
+_KEY_LOCK = threading.Lock()
+
+
+def box_key():
+    with _KEY_LOCK:
+        if _KEY["value"]:
+            return _KEY["value"]
+        have = _read(KEY_FILE)
+        if have and re.fullmatch(r"[0-9a-f]{64}", have):
+            _KEY["value"] = have
+            return have
+        new = os.urandom(32).hex()
+        try:                                       # on the card, whole, before anyone hears it: a power cut cannot lose it
+            os.makedirs(STATE_DIR, exist_ok=True)
+            fd = os.open(KEY_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(KEY_FILE + ".tmp", KEY_FILE)
+            d = os.open(STATE_DIR, os.O_RDONLY)
+            try:
+                os.fsync(d)
+            finally:
+                os.close(d)
+        except OSError as e:
+            log("could not save this box's own key (%s)" % e)
+            return None
+        _KEY["value"] = new
+        return new
+
+
 def report(kw, cam=None):
     """SETUP_LIVE_V1: tell VIGIL Cloud how far the box got, at most every 10 s
     (at once when the state changes). Never blocks the relay.
@@ -317,14 +354,22 @@ def report(kw, cam=None):
 
     def _go():
         try:
+            import urllib.error
             import urllib.request
             ssid, sig = wifi_info()
             body = json.dumps({"state": kw.get("state"), "camera": kw.get("camera"), "mode": kw.get("mode"),
                                "wifi": ssid, "signal_dbm": sig, "version": 3, "code": code_version(),
                                "box": cfg.get("VIGIL_BOX_ID") or cam_id, **box_health()}).encode()
             req = urllib.request.Request("https://%s/relay/%s/status" % (host, cam_id), data=body,
-                                         headers={"Content-Type": "application/json", "X-Relay-Key": key})
-            reply = urllib.request.urlopen(req, timeout=8).read()
+                                         headers=dict({"Content-Type": "application/json", "X-Relay-Key": key},
+                                                      **({"X-Box-Key": box_key()} if box_key() else {})))
+            try:
+                reply = urllib.request.urlopen(req, timeout=8).read()
+            except urllib.error.HTTPError as e:
+                if e.code == 403 and time.time() - _KEY["refused"] > 3600:
+                    _KEY["refused"] = time.time()
+                    log("VIGIL Cloud refused this box's key (a new memory card needs: vigilctl.py reset-box %s)" % cam_id)
+                raise
             # OPEN_SETUP_V1: the owner asked, in the app, to change this box's Wi-Fi or camera:
             # wifi_setup.py opens the box's setup Wi-Fi for 15 minutes.
             rj = json.loads(reply.decode() or "{}")

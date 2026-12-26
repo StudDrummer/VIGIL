@@ -7,6 +7,22 @@ so the next session (person or agent) can start from here instead of from memory
 Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
 night, identity_lab, pose_compare. Their results decide the next pipeline work.
 
+## A stolen box is worth nothing (2026-12-26, main only, NOT on stable yet; app build 32)
+Owner's request: someone holding a box must not be able to break into VIGIL. The rules and what is left: docs/SECURITY.md.
+- SINGLE_USE_CODE_V1: the card's code makes one owner, once. Everyone else joins with a one-time invite from the app
+  (InviteFamily in App.tsx, /auth/site/<id>/invites). Cameras that already have an owner are marked as used on first start.
+  Build 31 still shares the card's code, which is now refused with a message saying what to do: ship cloud and build 32 together.
+- BOX_KEY_V1: each box makes /var/lib/vigil-relay/box.key and the cloud accepts reports for that camera only with it. Learned the
+  first time an updated box reports. Video never depends on it. The radar on the box sends it too: rerun radar_setup.sh on home02.
+- SENSOR_KEY_V1, OWN_VIDEO_ONLY_V1 (one reader login per camera; checked against the real mediamtx 1.23.0),
+  REVOKE_LIVE_V1 (an open picture ends within 5 s of losing access), ADMIN_LOGIN_V1, BOX_TAG_V1 and LOCK_SSH_V1 (preflight warns).
+- vigilctl lost-box, reset-box, release. tests/test_stolen_box.py plays the thief. Found by it: a box reporting a number as its
+  code version, or a word as its temperature, stopped the daily admin email for every home.
+- Tests changed because the behaviour changed on purpose: where a second person joined with the card's code they now use an invite
+  (test_gateway_accounts, test_rooms_privacy, test_site_settings, test_responder, test_apple_push). test_multi_camera_box: two
+  pretend cameras had the same card code.
+- Not tried on a real box, on the live cloud or on a real iPhone yet. Owner still to do: Tailscale tags, GitHub two-step, Tapo password.
+
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
 - SHORT_TEST_V1: `test --quick`, because the owner will not run the shower for 35 minutes. Sensor and wires both arrive 2026-12-27.
@@ -249,11 +265,10 @@ Cloud:
   it touches most of App.tsx and adds native dependencies.
 - Nothing the triage agent drafts is merged or shipped without the owner.
 
-## Open from the security review (not done yet, need a design decision)
-- The setup code does four jobs (claim code, hotspot password, camera password, card) and never
-  changes; a removed co-owner could re-claim. Plan: owner-issued single-use invites, rotate on removal.
-- One relay key is shared by the box, RTMP publishing and the bathroom sensor. Plan: one key per device.
+## Open from the security review (the rest is done: docs/SECURITY.md)
+- Second step for admin sign-in; signed updates (today, whoever controls the GitHub account controls every box).
 - /internal/push shares the gateway's threads with live video; move it to its own process.
+- The setup code is still also the box's setup Wi-Fi password and the Tapo account password (local to the home only).
 
 ## Shipped
 - 9699be0 2026-12-03 (build 18 backend, security fixes, CI); 10ba878 and 10fd357 2026-12-21 (HOMES_V1 and its

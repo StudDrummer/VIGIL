@@ -930,6 +930,7 @@ class Reporter:
         self.url = "https://%s/relay/%s/sensor" % (cfg["VIGIL_CLOUD_HOST"], cfg["VIGIL_CAMERA_ID"])
         self.key, self.id, self.room = cfg["VIGIL_STREAM_PASS"], sensor_id, room
         self.file = os.path.join(state_dir, "radar_unsent.json")
+        self.key_file = os.path.join(state_dir, "box.key")       # BOX_KEY_V1: made by the box's own program
         self.unsent = []
         self.next_try, self.fails = 0.0, 0
         self._lock = threading.Lock()                  # the watcher adds, the sender takes away
@@ -961,7 +962,13 @@ class Reporter:
     def post(self, e):
         import urllib.request
         body = json.dumps({"sensor_id": self.id, "room": self.room, "kind": "radar", "event": e["event"], "at": e["at"]}).encode()
-        req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json", "X-Relay-Key": self.key})
+        head = {"Content-Type": "application/json", "X-Relay-Key": self.key}
+        try:
+            with open(self.key_file) as f:
+                head["X-Box-Key"] = f.read().strip()
+        except OSError:
+            pass                                           # a box that has not updated yet has none, and needs none
+        req = urllib.request.Request(self.url, data=body, headers=head)
         with urllib.request.urlopen(req, timeout=8) as r:
             return r.status == 200
 
@@ -976,7 +983,10 @@ class Reporter:
                 ok = self.post(e)
             except Exception as err:
                 ok = False
-                log("could not reach VIGIL (%s); trying again" % type(err).__name__)
+                if getattr(err, "code", None) == 403:
+                    log("VIGIL refused this box's key, so falls are NOT reported. On the cloud server: vigilctl.py reset-box; trying again")
+                else:
+                    log("could not reach VIGIL (%s); trying again" % type(err).__name__)
             if not ok:
                 self.fails += 1
                 self.next_try = time.monotonic() + min(30, 3 * self.fails)

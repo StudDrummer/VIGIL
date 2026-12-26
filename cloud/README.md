@@ -23,8 +23,9 @@ iPhone app ──HTTPS──► caddy :443 ──► gateway (accounts, access, 
   until it is back, and a "restored" message when it returns.
 * **Families make their own accounts.** In the app they create an account
   (email and password), then type the setup code printed on the camera's card.
-  The first account to add a camera becomes its owner; family who add the same
-  code later become caregivers. Each person can turn alert emails on or off.
+  The first account to add a camera becomes its owner, and the card's code is then used
+  up. Family join with a one-time invite the owner sends from the app (Settings, People with
+  access); it works once, for three days. Each person can turn alert emails on or off.
 
 ## For facilities and pilots
 
@@ -98,8 +99,8 @@ python3 vigilctl.py add-camera --name "Mohan home - living room" --home "Mohan h
 It prints:
 
 * **The setup code** (like `K7Q2-M9XD`). Print it on the card that goes in the
-  box. The family types it in the app after making an account; nothing else
-  links them to the camera. `camera-url home01` shows it again.
+  box. The person who sets VIGIL up types it in the app, once; nothing else
+  links them to the camera. `release home01` lets it be used again for a new family. `camera-url home01` shows it again.
 * **The relay settings file**, `config/relay_home01.env`. Copy it to the Mac and
   use it when preparing that camera's relay box (`relay/README.md`). It holds the
   camera's private stream password and encryption key: never put it on GitHub.
@@ -139,10 +140,19 @@ the date) or Settings > Account.
 ### Several cameras in one home
 
 Each camera is its own site with its own people memory, bed and couch areas,
-and alerts. Add one per room with the same `--home` name, and give the family
-each card's code (or add them all to one account). Teach each person once on
+and alerts. Add one per room with the same `--home` name. One person adds every card's
+code; their invites can open the whole home at once. Teach each person once on
 each camera: a name taught on the living-room camera is not yet known to the
 bedroom camera.
+
+### A stolen box, a new memory card, a new family
+
+```
+python3 vigilctl.py lost-box home02      # nothing on that box works any more; says what to do by hand
+python3 vigilctl.py reset-box home02     # same box, new memory card
+python3 vigilctl.py release home02       # the card works once more (only when nobody has access)
+```
+What a stolen box can and cannot do: docs/SECURITY.md.
 
 ## Day to day
 

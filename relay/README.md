@@ -42,7 +42,7 @@ The green light on the board is the only thing a family needs to read:
    ```
    It asks for the Tapo camera account, a Tailscale auth key (recommended: lets
    you fix the box from Washington; make one at login.tailscale.com > Settings >
-   Keys, reusable, no expiry) and, if you know it, the Wi-Fi of the home it is
+   Keys: **single use, with the tag `vigil-box`**, see docs/SECURITY.md part 2) and, if you know it, the Wi-Fi of the home it is
    going to.
 5. **Check.** Within a minute the light goes steady and
    `cat /var/lib/vigil-relay/status.json` says `"state": "sending"`. In the app
@@ -89,6 +89,12 @@ Tailscale account. Then:
 * `cat /var/lib/vigil-relay/status.json` its state right now
 * `sudo systemctl restart vigil-relay` start it again
 * `sudo nano /etc/vigil-relay.env` change settings (for example `VIGIL_TAPO_IP=` if the scan cannot find the camera)
+
+## The box's own key, and a lost box
+
+The box makes `/var/lib/vigil-relay/box.key` by itself the first time it runs, and VIGIL Cloud accepts reports for
+this camera only with that key (BOX_KEY_V1). A new memory card needs `vigilctl.py reset-box homeXX` once.
+A stolen box: `vigilctl.py lost-box homeXX`. What that does, and what is on the memory card: docs/SECURITY.md.
 
 ## Settings in /etc/vigil-relay.env
 

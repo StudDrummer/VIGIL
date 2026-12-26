@@ -49,7 +49,8 @@ def user(email, code):
 
 
 def test_push():
-    dad, mom, other = user("dad@x.com", "K7Q2M9XD"), user("mom@x.com", "K7Q2M9XD"), user("o@x.com", "P3R8T6YB")
+    dad, other = user("dad@x.com", "K7Q2M9XD"), user("o@x.com", "P3R8T6YB")
+    mom = user("mom@x.com", C.post("/auth/site/home01/invites", headers=dad).json["code"])
     assert C.post("/auth/push-token", json={"token": "ab" * 32, "env": "sandbox"}, headers=dad).json["push_ready"] is False
     C.post("/auth/push-token", json={"token": "cd" * 32}, headers=mom)
     C.post("/auth/push-token", json={"token": "dead" + "0" * 60}, headers=mom)

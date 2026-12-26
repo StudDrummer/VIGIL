@@ -13,6 +13,9 @@ Run on the cloud server, from the cloud/ folder:
   python3 vigilctl.py grant --email mom@example.com --camera home01
   python3 vigilctl.py reset-password --email mom@example.com
   python3 vigilctl.py remove-camera home01        # stops it; its data folder is kept
+  python3 vigilctl.py lost-box home02             # stolen or missing box: everything on it stops working
+  python3 vigilctl.py reset-box home02            # the same box with a new memory card
+  python3 vigilctl.py release home02              # its card works once more, for a new family
   python3 vigilctl.py apply                       # rewrite configs and (re)start everything
 
 Every change rewrites three generated files and applies them:
@@ -73,6 +76,10 @@ def migrate(st):
             c["setup_code"] = new_setup_code(st); changed = True
         if not c.get("srt_passphrase"):
             c["srt_passphrase"] = secrets.token_hex(16); changed = True
+        if not c.get("reader_pass"):       # OWN_VIDEO_ONLY_V1: this camera's server may read this camera only
+            c["reader_pass"] = secrets.token_urlsafe(18); changed = True
+        if not c.get("sensor_key"):        # SENSOR_KEY_V1: a room sensor never holds the box's or the video's key
+            c["sensor_key"] = secrets.token_urlsafe(24); changed = True
     return changed
 
 
@@ -87,6 +94,7 @@ def render(st):
               "setup_code": c.get("setup_code", ""),
               # SETUP_LIVE_V1: the relay box reports its setup progress with its stream password
               "relay_key_sha256": hashlib.sha256(c["stream_pass"].encode()).hexdigest(),
+              "sensor_key_sha256": hashlib.sha256(c["sensor_key"].encode()).hexdigest(),       # SENSOR_KEY_V1
               # REMOTE_SITE_V1: a camera whose server runs elsewhere (the home Jetson, over Tailscale)
               "internal_url": c.get("remote_url") or "http://site-%s:5001" % c["id"]} for c in cams]
     for site, c in zip(sites, cams):
@@ -105,8 +113,10 @@ def render(st):
     # mediamtx: each camera may publish only to its own path; sites may only read.
     users = ["  - user: %s\n    pass: %s\n    ips: []\n    permissions:\n      - action: publish\n        path: %s\n"
              % (c["stream_user"], c["stream_pass"], c["id"]) for c in cams]
-    users.append("  - user: reader\n    pass: %s\n    ips: []\n    permissions:\n      - action: read\n"
-                 % st["reader_pass"])
+    # OWN_VIDEO_ONLY_V1: one shared reader could read every home's video, so a break-in at one camera's server
+    # (which is fed by that home's box) would have opened them all. Now each server has a login for its own path.
+    users += ["  - user: reader_%s\n    pass: %s\n    ips: []\n    permissions:\n      - action: read\n        path: %s\n"
+              % (c["id"], c["reader_pass"], c["id"]) for c in cams if not c.get("remote_url")]
     paths = []
     for c in cams:
         if c.get("remote_url"):
@@ -139,7 +149,7 @@ def render(st):
     restart: unless-stopped
     environment:
       VIGIL_API_KEY: "{api_key}"
-      VIGIL_RTSP_URL: "rtsp://reader:{reader}@mediamtx:8554/{id}"
+      VIGIL_RTSP_URL: "rtsp://reader_{id}:{reader}@mediamtx:8554/{id}"
       VIGIL_ROOM_ID: "room_1"
       VIGIL_NTFY_TOPIC: "{topic}"
       VIGIL_PUSH_LABEL: "{label}"
@@ -163,9 +173,12 @@ def render(st):
     shm_size: "256m"
     cpus: {cpus}
     mem_limit: 3g
+    # OWN_VIDEO_ONLY_V1: a break-in through a hostile video stream finds no extra rights to climb with
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [NET_RAW, MKNOD, SETFCAP, SETPCAP, SYS_CHROOT, AUDIT_WRITE]
     depends_on: [mediamtx]
     networks: [vigil]
-""".format(id=c["id"], api_key=c["api_key"], reader=st["reader_pass"], topic=c["ntfy_topic"],
+""".format(id=c["id"], api_key=c["api_key"], reader=c["reader_pass"], topic=c["ntfy_topic"],
            tz=c.get("tz") or "UTC", cpus=st.get("cpus_per_camera", 2),
            threads=max(1, int(float(st.get("cpus_per_camera", 2)))),
            # FALL_V5_CLOUD_V1: on unless a home turns it off. 160 public clips of four other people (tools: see HANDOVER)
@@ -339,7 +352,7 @@ table{border-collapse:collapse;width:100%%;margin-top:6px}td{border-top:1px soli
   <div id="qr"></div>
   <div><h1>VIGIL</h1><p class="sub">%(name)s &middot; box <b>VIGIL-%(id)s</b></p>
   <div class="code">%(code)s</div>
-  <div class="small">Point your iPhone camera at the square to start.<br>Family who want alerts use the same code.</div></div>
+  <div class="small">Point your iPhone camera at the square to start.<br>It works once, for the person who sets VIGIL up. They invite the rest of the family in the app.</div></div>
 </div>
 <ol>
 <li>Plug the <b>VIGIL box</b> in near your Wi-Fi router, and the <b>camera</b> where it will watch.</li>
@@ -425,6 +438,78 @@ def cmd_remove_camera(a):
     render(st)
     compose_up(st)
     print("Stopped %s. Its data stays in data/sites/%s until you delete it." % (a.camera, a.camera))
+
+
+def _forget_box_key(db, cid):
+    db.execute("DELETE FROM site_prefs WHERE site_id=? AND key='box_key'", (cid,))
+
+
+def cmd_reset_box(a):
+    """BOX_KEY_V1: a new memory card (or a replacement box with the same settings) makes a new key. Forget the
+    old one, so the next box that reports with this camera's settings is the one that counts."""
+    st = load()
+    if not any(c["id"] == a.camera for c in st["cameras"]):
+        sys.exit("No camera %s" % a.camera)
+    db = gw_db()
+    _forget_box_key(db, a.camera)
+    db.commit()
+    print("VIGIL-%s: the next box that reports is the one VIGIL trusts. If the old box is lost, use lost-box instead." % a.camera)
+
+
+def cmd_lost_box(a):
+    """LOST_BOX_V1: a stolen or missing box. Whoever holds it can read everything on its memory card, so everything
+    on that card stops working: its stream key, encryption key, setup code and own key, and the stream keys of
+    any other camera it carried. The family's accounts, history and alerts are not touched."""
+    st = load()
+    c = next((c for c in st["cameras"] if c["id"] == a.camera and not c.get("removed")), None)
+    if not c or c.get("remote_url"):
+        sys.exit("No box %s" % a.camera)
+    db = gw_db()
+    carried = [r[0] for r in db.execute("SELECT site_id FROM site_prefs WHERE key='box_of' AND value=?", (c["id"],))]
+    also = [x for x in st["cameras"] if x["id"] in carried and not x.get("removed")]
+    if not a.yes:
+        print("This cuts off VIGIL-%s%s. Falls there are not detected until a box is set up again." % (
+            c["id"], (", which also carries " + ", ".join(x["id"] for x in also)) if also else ""))
+        if input("Type the camera's id to go on: ").strip() != c["id"]:
+            sys.exit("Nothing was changed.")
+    migrate(st)
+    for x in [c] + also:
+        x["stream_pass"] = secrets.token_urlsafe(18)
+        x["srt_passphrase"] = secrets.token_hex(16)
+    c["setup_code"] = new_setup_code(st)
+    save(st)                                             # first: nothing after this can bring the old keys back
+    render(st)
+    for x in [c] + also:
+        _forget_box_key(db, x["id"])
+    db.execute("UPDATE site_prefs SET value='' WHERE key='box_of' AND (value=? OR site_id=?)", (c["id"], c["id"]))
+    db.commit()
+    compose_up(st)
+    print("\nVIGIL-%s is cut off: nothing on that box works with VIGIL any more." % c["id"])
+    for x in [c] + also:
+        rp = os.path.join(CONF, "relay_%s.env" % x["id"])
+        _write(rp, relay_config(st, x), secret=True)
+        print("New settings for %s's box: %s" % (x["id"], rp))
+    print("New setup code for %s: %s   (print a new card: python3 vigilctl.py card %s)" % (c["id"], c["setup_code"], c["id"]))
+    print("\nStill to do by hand, because these were on the card too:")
+    print("  1. Tailscale: login.tailscale.com, Machines, remove vigil-relay-%s." % c["id"])
+    print("  2. The home's Wi-Fi: the family changes its password.")
+    print("  3. The camera%s: Tapo app, camera, Settings, Advanced settings, Camera account: a new password" % ("s" if also else ""))
+    print("     (for %s, the new setup code above, capitals, no dash)." % c["id"])
+
+
+def cmd_release(a):
+    """SINGLE_USE_CODE_V1: let a card be used once more, for a camera that goes to a new family."""
+    st = load()
+    if not any(c["id"] == a.camera for c in st["cameras"]):
+        sys.exit("No camera %s" % a.camera)
+    db = gw_db()
+    who = [r[0] for r in db.execute("SELECT u.email FROM grants gr JOIN users u ON u.id=gr.user_id WHERE gr.site_id=?", (a.camera,))]
+    if who:
+        sys.exit("People still have access to %s (%s). Remove them first:\n  python3 vigilctl.py grant --revoke --camera %s --email <email>"
+                 % (a.camera, ", ".join(who), a.camera))
+    db.execute("DELETE FROM site_prefs WHERE site_id=? AND key='claimed_at'", (a.camera,))
+    db.commit()
+    print("The card of %s works once more: the next person who types it becomes the owner." % a.camera)
 
 
 def cmd_add_user(a):
@@ -583,12 +668,15 @@ def cmd_sensor(a):
     c = next((c for c in st["cameras"] if c["id"] == a.camera), None)
     if not c:
         sys.exit("No camera %s" % a.camera)
+    if migrate(st):
+        save(st)
+        render(st)
     out = os.path.join(CONF, "sensor_%s_secrets.yaml" % c["id"])
     _write(out, "# VIGIL bathroom sensor for camera %s (%s). Keep private; save as secrets.yaml next to\n"
                 "# hardware/bathroom-sensor/vigil-bathroom.yaml, then add the Wi-Fi lines.\n"
                 'vigil_sensor_url: "https://%s/relay/%s/sensor"\nvigil_relay_key: "%s"\n'
                 'wifi_ssid: ""\nwifi_password: ""\nsetup_password: "%s"\nota_password: "%s"\n'
-                % (c["id"], c["name"], st["domain"], c["id"], c["stream_pass"],
+                % (c["id"], c["name"], st["domain"], c["id"], c["sensor_key"],
                    secrets.token_urlsafe(9), secrets.token_urlsafe(12)), secret=True)
     print("Sensor settings: %s" % out)
 
@@ -689,6 +777,10 @@ def main():
     s.add_argument("--new-falls", choices=["on", "off"], dest="new_falls", help="the newest fall rules on this camera (on unless turned off)")
     s.set_defaults(f=cmd_edit_camera)
     s = sub.add_parser("remove-camera"); s.add_argument("camera"); s.set_defaults(f=cmd_remove_camera)
+    s = sub.add_parser("lost-box"); s.add_argument("camera"); s.add_argument("--yes", action="store_true", help="do not ask")
+    s.set_defaults(f=cmd_lost_box)
+    s = sub.add_parser("reset-box"); s.add_argument("camera"); s.set_defaults(f=cmd_reset_box)
+    s = sub.add_parser("release"); s.add_argument("camera"); s.set_defaults(f=cmd_release)
     s = sub.add_parser("add-user"); s.add_argument("--email", required=True); s.add_argument("--name", default="")
     s.add_argument("--password"); s.add_argument("--admin", action="store_true"); s.set_defaults(f=cmd_add_user)
     s = sub.add_parser("reset-password"); s.add_argument("--email", required=True); s.set_defaults(f=cmd_reset_password)

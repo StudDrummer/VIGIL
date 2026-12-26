@@ -55,7 +55,7 @@ def user(email, name, codes):
 
 def test_all():
     owner = user("o@x.com", "Olga", ["K7Q2M9XD", "P3R8T6YB", "W4N6H2ZC"])
-    carer = user("c@x.com", "Carl", ["K7Q2M9XD"])
+    carer = user("c@x.com", "Carl", [C.post("/auth/site/home01/invites", headers=owner).json["code"]])
     other = user("z@x.com", "Zed", [])
 
     # --- rooms board: the fall first, then other alerts, then quiet rooms; only your own cameras

@@ -25,7 +25,7 @@ def cam(cid, home="Lals Home", **kw):
 
 jet = cam("home00", remote=True)
 jet.pop("stream")
-SITES = [jet, cam("home01"), cam("home02"), cam("home03", home=""), cam("home04"), cam("home05"), cam("other01", home="Else")]
+SITES = [jet, cam("home01"), cam("home02"), cam("home03", home=""), cam("home04"), cam("home05"), cam("other01", home="Else", setup_code="ELSE-01XX")]
 json.dump({"sites": SITES}, open(os.path.join(TMP, "config", "sites.json"), "w"))
 os.environ.update(VIGIL_CONFIG=os.path.join(TMP, "config"), VIGIL_DATA=os.path.join(TMP, "data"), VIGIL_WATCHDOG="0",
                   VIGIL_RELAY_STATE=os.path.join(TMP, "relay"))

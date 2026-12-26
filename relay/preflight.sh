@@ -102,8 +102,16 @@ if not e:
 else:
     d = (datetime.datetime.fromisoformat(e.replace("Z", "+00:00")) - datetime.datetime.now(datetime.timezone.utc)).days
     print("  [WARN]  Tailscale login expires in %d days: admin page > this machine > ... > Disable key expiry" % d)
+# BOX_TAG_V1: a box that is signed in as the owner could reach the owner's other computers if it were stolen
+if "tag:vigil-box" in (me.get("Tags") or []):
+    print("  [ OK ]  Tailscale: this box is walled off (tag:vigil-box)")
+else:
+    print("  [WARN]  Tailscale: this box is not walled off from your other computers. See docs/SECURITY.md, part 2")
 PY
 else bad "Tailscale not connected: sudo tailscale up"; fi
+
+[ -f /etc/ssh/sshd_config.d/01-vigil.conf ] && ok "SSH: only known computers can log in" \
+  || warn "SSH still takes a password from anyone on the same Wi-Fi: sudo bash $HERE/lock_ssh.sh"
 
 echo "== Where it is going"
 SAVED=$(nmcli -t -f NAME,TYPE connection show | awk -F: '$2=="802-11-wireless" && $1!="vigil-setup"{print $1}' | while read -r n; do nmcli -g 802-11-wireless.ssid connection show "$n"; done | tr '\n' ',' | sed 's/,$//')

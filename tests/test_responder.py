@@ -58,9 +58,10 @@ def fake_apns(ids, title, body, site_id=None, kind="alert", urgent=False):
 gateway.send_apns = fake_apns
 
 
-def user(name):
+def user(name, by=None):
     t = C.post("/auth/signup", json={"email": name.split()[0].lower() + "@x.com", "password": "good password", "name": name}).json["token"]
-    C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers={"X-VIGIL-Key": t})
+    code = C.post("/auth/site/home01/invites", headers=by).json["code"] if by else "K7Q2M9XD"
+    C.post("/auth/claim", json={"code": code}, headers={"X-VIGIL-Key": t})
     return {"X-VIGIL-Key": t}
 
 
@@ -74,7 +75,10 @@ def wait(n):
 
 
 def test_responder():
-    rushil, mom = user("Rushil M"), user("Shivani M")
+    rushil = user("Rushil M")
+    mom = user("Shivani M", by=rushil)
+    wait(1)
+    SENT.clear()                                     # "someone joined" told the owner; the rest is about the fall
     ids = gateway._site_user_ids("home01")
     r = C.post("/s/home01/alerts/1/ack", json={"acknowledged_by": "Rushil"}, headers=rushil)
     assert r.status_code == 200 and wait(1) == 1, SENT

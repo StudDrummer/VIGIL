@@ -53,7 +53,7 @@ def test_all():
     H = {"X-VIGIL-Key": t}
     C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers=H); C.post("/auth/claim", json={"code": "P3R8T6YB"}, headers=H)
     m = C.post("/auth/signup", json={"email": "m@x.com", "password": "good password", "name": "M"}).json["token"]
-    C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers={"X-VIGIL-Key": m})
+    C.post("/auth/claim", json={"code": C.post("/auth/site/home01/invites", headers=H).json["code"]}, headers={"X-VIGIL-Key": m})
     # rename + same home
     r = C.post("/auth/site/home01/settings", json={"name": "Nani's bedroom", "home": "Nani's flat"}, headers=H)
     assert r.json["site"]["name"] == "Nani's bedroom" and r.json["site"]["home"] == "Nani's flat", r.json

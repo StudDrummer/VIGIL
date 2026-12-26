@@ -19,6 +19,7 @@ A home is ready for the pilot when every line below is true. Each line says how 
 | Box travels pre-set | destination Wi-Fi saved before it leaves (Save a Wi-Fi for later) | preflight shows 2+ saved Wi-Fi |
 | Power | official 5 V 2.5 A supply | preflight "power supply fine" |
 | Help from home | Tailscale up, key expiry off | preflight |
+| A stolen box is worth nothing | tagged in Tailscale, SSH by key only, docs/SECURITY.md part 2 done | preflight; relay/walled_off.sh says WALLED OFF |
 
 ## App
 | Requirement | Target | How it is checked |

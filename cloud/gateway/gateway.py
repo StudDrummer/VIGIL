@@ -118,7 +118,13 @@ def init_db():
         key TEXT NOT NULL, field TEXT NOT NULL, h TEXT NOT NULL, PRIMARY KEY (key, field));
     CREATE TABLE IF NOT EXISTS home_gone (
         key TEXT NOT NULL, site_id TEXT NOT NULL, PRIMARY KEY (key, site_id));
+    CREATE TABLE IF NOT EXISTS invites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, code_hash TEXT UNIQUE NOT NULL, sites TEXT NOT NULL, by_user INTEGER NOT NULL,
+        created REAL NOT NULL, expires REAL NOT NULL, used_at REAL, used_by INTEGER);
     """)
+    # SINGLE_USE_CODE_V1: a camera that already has an owner has used up its card's code
+    c.execute("INSERT OR IGNORE INTO site_prefs (site_id, key, value) "
+              "SELECT DISTINCT site_id, 'claimed_at', 'before' FROM grants WHERE role='owner'")
     cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
     for col, typ in (("phone", "TEXT"), ("email_alerts", "INTEGER DEFAULT 1")):   # ACCOUNTS_V1
         if col not in cols:
@@ -299,6 +305,10 @@ def login():
                  (_h(tok), u["id"], now, now + TOKEN_DAYS * 86400, (body.get("device") or "")[:80]))
     db().commit()
     audit("login", user_id=u["id"])
+    if u["is_admin"]:            # ADMIN_LOGIN_V1: an admin sees every home, so a sign-in nobody expected must be noticed
+        send_email(u["email"], "VIGIL: your admin account was just signed in to",
+                   "Someone signed in to your VIGIL admin account from %s.\n\nIf this was you, do nothing. If not, open VIGIL, "
+                   "choose Forgot password and set a new one: that signs out every phone.\n\n- VIGIL" % (ip.split(",")[0] or "an unknown address"))
     return jsonify({"status": "ok", "token": tok,
                     "user": _user_json(u),
                     "sites": [public_site(s) for s in user_sites(u["id"], bool(u["is_admin"]))]})
@@ -455,37 +465,144 @@ def _normalise_code(code):
     return _re.sub(r"[^A-Z0-9]", "", (code or "").upper())
 
 
+# SINGLE_USE_CODE_V1: the code on the card makes one person the owner, once. It is printed on the box, so it must
+# never again be a way to see a home's camera. Everyone else joins with an invite that an owner makes in the app:
+# it works once, for three days, and only while the person who made it is still an owner.
+INVITE_S = 3 * 86400
+MAX_INVITES = 10
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"     # no 0/O or 1/I mix-ups
+
+
+def _tell_owners_joined(site_ids, was):
+    """MEMBERS_V1: owners always know who joined."""
+    me_ = db().execute("SELECT name, email FROM users WHERE id=?", (g.user_id,)).fetchone()
+    owners = {}
+    for sid in site_ids:
+        for o in db().execute("SELECT u.id, u.email FROM grants gr JOIN users u ON u.id=gr.user_id "
+                              "WHERE gr.site_id=? AND gr.role='owner' AND u.disabled=0 AND u.id<>?", (sid, g.user_id)):
+            owners.setdefault((o[0], o[1]), []).append(_room_name(sid))
+    for (_, email), rooms in owners.items():
+        where = ", ".join(rooms)
+        send_email(email, "VIGIL: %s joined %s" % (me_["name"] or me_["email"], where),
+                   "%s (%s) used %s to join '%s' and can now see its camera and alerts.\n\n"
+                   "If you did not expect this, open VIGIL > Settings > People with access and remove them."
+                   % (me_["name"] or "Someone", me_["email"], was, where))
+    if owners:                             # no names in a push (the website's promise)
+        ids = [i for i, _ in owners]
+        threading.Thread(target=lambda: send_apns(ids, "Someone joined your home on VIGIL",
+                         "They can now see the camera and alerts. Open Settings, People with access.", site_id=site_ids[0],
+                         kind="status"), daemon=True).start()
+
+
+def _use_invite(code):
+    """Site ids this invite opens for the signed-in person, or [] when it is not (or no longer) good."""
+    r = db().execute("SELECT * FROM invites WHERE code_hash=? AND used_at IS NULL AND expires>?",
+                     (_h("invite|" + code), time.time())).fetchone()
+    if not r:
+        return []
+    maker = db().execute("SELECT is_admin FROM users WHERE id=? AND disabled=0", (r["by_user"],)).fetchone()
+    ids = [x for x in json.loads(r["sites"]) if x in sites() and maker and (maker["is_admin"] or _role(x, r["by_user"]) == "owner")]
+    if not ids or all(_role(x) for x in ids):
+        return ids                                       # nothing new for this person: the invite stays unused
+    n = db().execute("UPDATE invites SET used_at=?, used_by=? WHERE id=? AND used_at IS NULL",
+                     (time.time(), g.user_id, r["id"])).rowcount
+    if not n:
+        db().rollback()                                  # someone else used it in this same moment
+        return []
+    for x in ids:
+        db().execute("INSERT OR IGNORE INTO grants VALUES (?,?,'caregiver')", (g.user_id, x))
+    db().commit()
+    for x in ids:
+        audit("invite_used", site_id=x)
+    _tell_owners_joined(ids, "your invite")
+    return ids
+
+
 @app.route("/auth/claim", methods=["POST"])
 @require_user
 def claim_camera():
-    """Add a camera to this account with the setup code from its card."""
+    """Add a camera to this account: the setup code from a new camera's card, or an owner's invite."""
     body = request.get_json(silent=True) or {}
-    code = _normalise_code(body.get("code"))
+    code = _normalise_code(str(body.get("code") or ""))
     key = "claim|%s" % g.user_id
-    if _too_many_fails(key):
+    ipkey = "claimip|" + (request.headers.get("X-Forwarded-For", request.remote_addr) or "").split(",")[0]
+    if _too_many_fails(key) or _fails_since(ipkey, 900) >= 40:       # new accounts are free, so the address counts too
         return jsonify({"status": "error", "reason": "too many wrong codes, wait 15 minutes"}), 429
-    site = next((s for s in sites().values() if code and _normalise_code(s.get("setup_code")) == code), None)
-    if not site:
+
+    def refuse(reason, status):
         db().execute("INSERT INTO login_fail VALUES (?,?)", (key, time.time()))
+        db().execute("INSERT INTO login_fail VALUES (?,?)", (ipkey, time.time()))
         db().commit()
-        return jsonify({"status": "error", "reason": "that code was not recognised; check the card and try again"}), 404
-    has_owner = db().execute("SELECT 1 FROM grants WHERE site_id=? AND role='owner'", (site["id"],)).fetchone()
-    already = db().execute("SELECT 1 FROM grants WHERE user_id=? AND site_id=?", (g.user_id, site["id"])).fetchone()
-    db().execute("INSERT OR IGNORE INTO grants VALUES (?,?,?)",
-                 (g.user_id, site["id"], "caregiver" if has_owner else "owner"))
-    db().commit()
-    audit("claim", site_id=site["id"])
-    if has_owner and not already:            # MEMBERS_V1: owners always know who joined
-        me_ = db().execute("SELECT name, email FROM users WHERE id=?", (g.user_id,)).fetchone()
-        for o in db().execute("SELECT u.email FROM grants gr JOIN users u ON u.id=gr.user_id "
-                              "WHERE gr.site_id=? AND gr.role='owner' AND u.disabled=0", (site["id"],)):
-            send_email(o[0], "VIGIL: %s joined %s" % (me_["name"] or me_["email"], site.get("name", site["id"])),
-                       "%s (%s) used the setup code to join '%s' and can now see its camera and alerts.\n\n"
-                       "If you did not expect this, open VIGIL > Settings > People with access and remove them."
-                       % (me_["name"] or "Someone", me_["email"], site.get("name", site["id"])))
-    role = db().execute("SELECT role FROM grants WHERE user_id=? AND site_id=?", (g.user_id, site["id"])).fetchone()
-    return jsonify({"status": "ok", "site": public_site(site), "role": role[0] if role else "caregiver",
+        return jsonify({"status": "error", "reason": reason}), status
+    site = next((s for s in sites().values() if code and _normalise_code(s.get("setup_code")) == code), None)
+    if site and not _role(site["id"]):
+        # one statement decides who is first, so two phones at the same moment cannot both become owner
+        first = db().execute("INSERT OR IGNORE INTO site_prefs (site_id, key, value) VALUES (?,'claimed_at',?)",
+                             (site["id"], time.strftime("%Y-%m-%d", time.gmtime()))).rowcount
+        if not first or db().execute("SELECT 1 FROM grants WHERE site_id=? AND role='owner'", (site["id"],)).fetchone():
+            db().commit()
+            audit("claim_refused", site_id=site["id"])
+            return refuse("This card's code has already been used. Ask the person who set up the camera to open VIGIL, "
+                          "Settings, People with access, and tap Invite family.", 409)
+        db().execute("INSERT INTO grants VALUES (?,?,'owner')", (g.user_id, site["id"]))
+        db().commit()
+        audit("claim", site_id=site["id"])
+    elif not site:
+        ids = _use_invite(code) if code else []
+        if not ids:
+            return refuse("that code was not recognised, or the invite was already used or has expired; "
+                          "check it and try again", 404)
+        site = sites()[ids[0]]
+    return jsonify({"status": "ok", "site": public_site(site), "role": _role(site["id"]) or "caregiver",
                     "sites": [public_site(s) for s in user_sites(g.user_id, g.is_admin)]})
+
+
+@app.route("/auth/site/<site_id>/invites", methods=["GET", "POST"])
+@require_user
+def site_invites(site_id):
+    """SINGLE_USE_CODE_V1: an owner makes a one-time invite for this camera, or (home: true) for every room of
+    the home they own. The code is shown once; only its hash is kept."""
+    if site_id not in sites() or not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can invite people"}), 403
+    now = time.time()
+    db().execute("DELETE FROM invites WHERE expires<?", (now - 30 * 86400,))
+    db().commit()
+    open_ = [r for r in db().execute("SELECT * FROM invites WHERE used_at IS NULL AND expires>? ORDER BY id", (now,))
+             if site_id in json.loads(r["sites"])]
+    if request.method == "GET":
+        return jsonify({"status": "ok", "invites": [{"id": r["id"], "expires": r["expires"], "rooms": len(json.loads(r["sites"]))}
+                                                    for r in open_]})
+    if len(open_) >= MAX_INVITES:
+        return jsonify({"status": "error", "reason": "there are already %d unused invites; cancel one first" % len(open_)}), 409
+    ids = [site_id]
+    if (request.get_json(silent=True) or {}).get("home"):
+        ids += [x for x in _home_groups().get(site_id, []) if x != site_id and (g.is_admin or _role(x) == "owner")]
+    cards = {_normalise_code(s.get("setup_code")) for s in sites().values()}
+    while True:
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+        if code not in cards:
+            break
+    db().execute("INSERT INTO invites (code_hash, sites, by_user, created, expires) VALUES (?,?,?,?,?)",
+                 (_h("invite|" + code), json.dumps(ids), g.user_id, now, now + INVITE_S))
+    db().commit()
+    audit("invite_made", site_id=site_id)
+    return jsonify({"status": "ok", "code": code[:4] + "-" + code[4:], "expires": now + INVITE_S,
+                    "rooms": [_room_name(x) for x in ids]})
+
+
+@app.route("/auth/site/<site_id>/invites/cancel", methods=["POST"])
+@require_user
+def site_invites_cancel(site_id):
+    """Every unused invite that opens this camera stops working now."""
+    if not (_role(site_id) == "owner" or g.is_admin):
+        return jsonify({"status": "error", "reason": "only the owner can do this"}), 403
+    ids = [r["id"] for r in db().execute("SELECT id, sites FROM invites WHERE used_at IS NULL AND expires>?", (time.time(),))
+           if site_id in json.loads(r["sites"])]
+    for i in ids:
+        db().execute("DELETE FROM invites WHERE id=? AND used_at IS NULL", (i,))
+    db().commit()
+    audit("invites_cancelled", site_id=site_id)
+    return jsonify({"status": "ok", "cancelled": len(ids)})
 
 
 @app.route("/auth/profile", methods=["GET", "POST"])
@@ -712,20 +829,82 @@ except Exception:
     pass
 
 
+# BOX_KEY_V1: every box makes a secret of its own the first time it runs (it is in no settings file, on no card and
+# in no backup) and sends it with each report. The first one heard for a camera is the only one accepted from then
+# on, so a copied settings file or a stream password read off a network cannot speak for that box, change what the
+# app shows, collect the home's Wi-Fi passwords or invent a fall. A new memory card: vigilctl.py reset-box.
+# Video does not depend on it: a box whose key is refused keeps sending, and falls keep being detected.
+_KEY_TOLD = {}
+
+
+def _same_key(given, want_sha256):
+    return bool(given and want_sha256) and hmac.compare_digest(_h(given), want_sha256)
+
+
+def _box_key_ok(site_id, box):
+    """Is this really `box` talking? site_id's stream password was already checked."""
+    given = request.headers.get("X-Box-Key", "")
+    if box == site_id and len(given) >= 32:
+        db().execute("INSERT INTO site_prefs (site_id, key, value) VALUES (?,'box_key',?) ON CONFLICT(site_id, key) "
+                     "DO UPDATE SET value=excluded.value WHERE value=''", (box, _h(given)))
+        db().commit()
+    row = db().execute("SELECT value FROM site_prefs WHERE site_id=? AND key='box_key'", (box,)).fetchone()
+    if not row or not row[0]:
+        return True                                      # a box from before this: its key is learned once it updates
+    if _same_key(given, row[0]):
+        return True
+    if time.time() - _KEY_TOLD.get(box, 0) > 86400:      # someone holds a copy of this box's settings
+        _KEY_TOLD[box] = time.time()
+        audit("box_key_refused", site_id=box)
+        for to in _admin_emails():
+            send_email(to, "VIGIL security: a second device says it is VIGIL-%s" % box,
+                       "A device used VIGIL-%s's settings without that box's own key, and was refused.\n\n"
+                       "If you just put in a new memory card, run on the cloud server:\n"
+                       "  cd ~/VIGIL/cloud && python3 vigilctl.py reset-box %s\n\n"
+                       "If the box is missing or you did not expect this, cut it off:\n"
+                       "  cd ~/VIGIL/cloud && python3 vigilctl.py lost-box %s\n\n- VIGIL" % (box, box, box))
+    return False
+
+
+def _plain(v, n=80):
+    """What a box says is shown in the app and in every admin's email: short text or a sensible number, nothing else."""
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v if abs(v) < 1e6 else None               # also refuses NaN and infinity
+    return "".join(ch for ch in v if ch.isprintable())[:n] if isinstance(v, str) else None
+
+
+def _number(v):
+    v = _plain(v)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _text(v):
+    v = _plain(v)
+    return v if isinstance(v, str) else None
+
+
+def _json_object():
+    b = request.get_json(silent=True)
+    return b if isinstance(b, dict) else {}
+
+
 @app.route("/relay/<site_id>/status", methods=["POST"])
 def relay_status_post(site_id):
     s_ = sites().get(site_id)
-    key = request.headers.get("X-Relay-Key", "")
-    want = (s_ or {}).get("relay_key_sha256")
-    if not s_ or not want or not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), want):
+    if not s_ or not _same_key(request.headers.get("X-Relay-Key", ""), s_.get("relay_key_sha256")):
         return jsonify({"status": "error"}), 403
-    body = request.get_json(silent=True) or {}
-    rec = {k: body.get(k) for k in ("state", "camera", "mode", "wifi", "signal_dbm", "version", "code",
-                                    "power_low_now", "power_low_since_boot", "temp_c")}   # HEALTH_V1
+    body = _json_object()
+    if not _box_key_ok(site_id, str(body.get("box") or site_id)[:40]):
+        return jsonify({"status": "error", "reason": "box_key"}), 403
+    rec = {k: _text(body.get(k)) for k in ("state", "camera", "mode", "wifi", "code")}
+    rec.update({k: _number(body.get(k)) for k in ("version", "signal_dbm", "temp_c")})   # HEALTH_V1
+    rec.update({k: None if body.get(k) is None else body.get(k) is True for k in ("power_low_now", "power_low_since_boot")})
     rec["at"] = time.time()
     # MULTI_CAM_V1: an extra camera is reported by the box that carries it, with that camera's own key
     links = _box_links(strict=True)        # None: could not be read just now, so nothing is changed
-    frm = str(body.get("box") or site_id)
+    frm = str(body.get("box") or site_id)[:40]
     rec["box"] = frm
     if frm != site_id:
         if links is None:
@@ -916,6 +1095,8 @@ def relay_choose_box(site_id):
     return jsonify({"status": "ok", "box": box or site_id})
 
 
+MAX_SENSORS = 12
+_SENSOR_IDS = {}
 _RELAY_CMD = {}
 _RELAY_WIFI = {}     # WIFI_FROM_APP_V1: {site: [{"ssid", "password", "at"}]}, held in memory only
 _RELAY_LOC = {}
@@ -982,11 +1163,25 @@ def relay_sensor_post(site_id):
     home box's key; the gateway passes it to that camera's server, which decides on alerts."""
     s_ = sites().get(site_id)
     key = request.headers.get("X-Relay-Key", "")
-    want = (s_ or {}).get("relay_key_sha256")
-    if not s_ or not want or not hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), want):
+    if not s_:
         return jsonify({"status": "error"}), 403
+    # SENSOR_KEY_V1: a sensor on its own board has its own key (vigilctl.py sensor); one on a VIGIL box proves that box
+    if not _same_key(key, s_.get("sensor_key_sha256")):
+        if not _same_key(key, s_.get("relay_key_sha256")):
+            return jsonify({"status": "error"}), 403
+        if not _box_key_ok(site_id, site_id):
+            return jsonify({"status": "error", "reason": "box_key"}), 403
+    body = _json_object()
+    ev = {k: _plain(body.get(k), 40) for k in ("sensor_id", "room", "kind", "event", "at") if isinstance(body.get(k), str)}
+    # a taken-over sensor cannot fill the home's list with made-up ones; the ones already known always get through
+    ids = _SENSOR_IDS.setdefault(site_id, set())
+    if ev.get("sensor_id") and ev["sensor_id"] not in ids:
+        ids.update(x["id"] for x in _SENSORS.get(site_id, []))
+        if len(ids) >= MAX_SENSORS and ev["sensor_id"] not in ids:
+            return jsonify({"status": "error", "reason": "too many sensors on this camera"}), 429
+        ids.add(ev["sensor_id"])
     try:
-        r = requests.post(s_["internal_url"].rstrip("/") + "/sensor/event", json=request.get_json(silent=True) or {},
+        r = requests.post(s_["internal_url"].rstrip("/") + "/sensor/event", json=ev,
                           headers={"X-VIGIL-Key": s_["api_key"]}, timeout=10)
         return Response(r.content, status=r.status_code, content_type="application/json")
     except requests.RequestException:
@@ -1660,10 +1855,40 @@ def proxy(site_id, path):
     if not streaming:
         return Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code,
                         headers=out_headers)
-    resp = Response(stream_with_context(r.iter_content(chunk_size=16384)), status=r.status_code, headers=out_headers)
+    was_locked, tok = _site_prefs(site_id).get("video_locked") == "1", _h(_token_from_request())
+
+    def _while_allowed():
+        """REVOKE_LIVE_V1: access is checked for as long as the picture is open, not only when it was opened. Someone
+        removed, signed out, or watching video when the owner locks it to stick figures loses it within seconds."""
+        look = time.time() + LIVE_RECHECK_S
+        for chunk in r.iter_content(chunk_size=16384):
+            if time.time() >= look:
+                look = time.time() + LIVE_RECHECK_S
+                if not _still_allowed(uid, site_id, tok, was_locked):
+                    return
+            yield chunk
+    resp = Response(stream_with_context(_while_allowed()), status=r.status_code, headers=out_headers)
     resp.call_on_close(_release)
     resp.call_on_close(r.close)
     return resp
+
+
+LIVE_RECHECK_S = 5
+
+
+def _still_allowed(uid, site_id, tok, was_locked):
+    try:
+        c = sqlite3.connect(DB_PATH, timeout=10)
+        try:
+            ok = c.execute("SELECT 1 FROM tokens t JOIN users u ON u.id=t.user_id LEFT JOIN grants gr ON gr.user_id=u.id AND "
+                           "gr.site_id=? WHERE t.token_hash=? AND u.id=? AND u.disabled=0 AND (u.is_admin=1 OR gr.site_id IS NOT NULL)",
+                           (site_id, tok, uid)).fetchone()
+            now_locked = c.execute("SELECT 1 FROM site_prefs WHERE site_id=? AND key='video_locked' AND value='1'", (site_id,)).fetchone()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return True                        # a busy database for a moment is not a reason to cut a family off
+    return bool(ok) and (was_locked or not now_locked)
 
 
 _RESPONDED = _re.compile(r"^alerts/(\d+)/(ack|outcome)$")

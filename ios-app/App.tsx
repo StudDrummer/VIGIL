@@ -76,7 +76,7 @@ AccessibilityInfo.addEventListener?.('reduceMotionChanged',(v:boolean)=>{REDUCE_
 // ─────────────────────────────────────────────
 const DEFAULT_IP    = 'your-jetson-ip';
 const DEFAULT_PORT  = '5001';
-const APP_VERSION   = '1.0 (31)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
+const APP_VERSION   = '1.0 (32)';   // keep in step with MARKETING_VERSION (CURRENT_PROJECT_VERSION) in the Xcode project
 const TIMEOUT_MS    = 10_000;
 const AUTO_SYNC_SEC = 60;
 const VIGIL_KEY     = 'YOUR_VIGIL_API_KEY';   // must match VIGIL_API_KEY on the monitoring unit
@@ -739,7 +739,7 @@ function AddCameraCard({cfg,onAdded,onSkip,initialCode=''}:{cfg:CloudCfg;onAdded
   return(
     <View style={[s.card,{marginHorizontal:16,marginTop:16}]}>
       <Text style={{color:C.text,fontSize:20,fontWeight:'700'}}>Add a camera</Text>
-      <Text style={{color:C.sub,fontSize:15,marginTop:6,lineHeight:21}}>Type the 8-character setup code printed on the card that came with the VIGIL camera.</Text>
+      <Text style={{color:C.sub,fontSize:15,marginTop:6,lineHeight:21}}>Setting VIGIL up? Type the code printed on the card that came with it. Joining family? Type the code from their invite.</Text>
       <TextInput style={{color:C.text,fontSize:28,letterSpacing:4,textAlign:'center',paddingVertical:16,backgroundColor:C.bg,
           borderRadius:10,borderWidth:1,borderColor:C.border,marginTop:14,fontWeight:'700'}}
         value={code} onChangeText={t=>{const c=t.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);setCode(c.length>4?c.slice(0,4)+'-'+c.slice(4):c);}}
@@ -2100,12 +2100,11 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
       <H1 t="Who gets alerts" sub={owner?'Falls, a long time on the floor, and the camera going offline. Set up at least one way to hear about them now.':`You joined ${site?.name||'this home'}. Choose how you hear about falls and other alerts.`}/>
       <AccountSection cfg={cfg}/>
       <AlertsOnCard cfg={cfg}/>
-      {owner&&!!code&&(
+      {owner&&(
         <View style={[s.card,{marginHorizontal:16,marginTop:16}]}>
           <Text style={{color:C.text,fontSize:17,fontWeight:'700'}}>Invite family</Text>
-          <Text style={{color:C.sub,fontSize:14,marginTop:6,lineHeight:20}}>They install VIGIL, create an account, and add the camera with this home's code. You get an email whenever someone joins, and can remove them in Settings.</Text>
-          <TouchableOpacity onPress={()=>Share.share({message:`Join me on VIGIL to look after ${site?.name||'our home'}. Install VIGIL, create an account, then tap Add a camera and type this code: ${code}`})}
-            style={[s.btnPrimary,{marginTop:12}]}><Text style={s.btnPrimaryTxt}>Send an invite</Text></TouchableOpacity>
+          <Text style={{color:C.sub,fontSize:14,marginTop:6,lineHeight:20}}>They install VIGIL, create an account, and type the code from your invite. You hear about it whenever someone joins, and can remove them in Settings.</Text>
+          <InviteFamily cfg={cfg}/>
         </View>)}
     </>);
     case 'camera':return(<>
@@ -2172,6 +2171,50 @@ function HomeSetup({cfg,role,onDone,only}:{cfg:CloudCfg;role:string;onDone:()=>v
     </SafeAreaView>);
 }
 
+// SINGLE_USE_CODE_V1: the code on the card works once, for the owner. Each person after that gets an invite of
+// their own: one person, three days, and it can be cancelled until it is used.
+export function InviteFamily({cfg}:{cfg:CloudCfg}){
+  const [open,setOpen]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [err,setErr]=useState<string|null>(null);
+  const h={timeout:12000,headers:{'X-VIGIL-Key':cfg.token}};
+  const url=`${cfg.gateway}/auth/site/${cfg.siteId}/invites`;
+  const site=cfg.sites.find(x=>x.id===cfg.siteId);
+  const home=(site?.home||'').trim();
+  const rooms=home?cfg.sites.filter(x=>(x.home||'').trim().toLowerCase()===home.toLowerCase()).length:1;
+  const load=useCallback(()=>{axios.get(url,h).then(r=>setOpen((r.data?.invites||[]).length)).catch(()=>{});},[url,cfg.token]);
+  useEffect(()=>{setErr(null);setOpen(0);load();},[load]);
+  const why=(e:any,fallback:string)=>setErr(e?.response?.data?.reason||fallback);
+  const make=async(all:boolean)=>{
+    setBusy(true);setErr(null);
+    try{
+      const r=await axios.post(url,{home:all},h);
+      const where=all&&home?home:site?.name||'our home';
+      load();
+      await Share.share({message:`Join me on VIGIL to look after ${where}. Install VIGIL, create an account, then type this code: ${r.data.code}\n\nIt works once, for the next 3 days. Please do not pass it on.`});
+    }catch(e:any){why(e,'Could not make an invite. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
+  const ask=()=>rooms<2?make(false):Alert.alert('What can they see?',undefined,[
+    {text:`All of ${home}`,onPress:()=>make(true)},
+    {text:`Only ${site?.name||'this room'}`,onPress:()=>make(false)},
+    {text:'Cancel',style:'cancel'}]);
+  const cancel=async()=>{
+    setBusy(true);setErr(null);
+    try{await axios.post(`${url}/cancel`,{},h);setOpen(0);toast('Unused invites cancelled');}
+    catch(e:any){why(e,'Could not cancel. Check the internet connection.');}
+    finally{setBusy(false);}
+  };
+  return(<>
+    <TouchableOpacity accessibilityRole="button" disabled={busy} onPress={ask} style={[s.btnPrimary,{marginTop:12,opacity:busy?0.5:1}]}>
+      <Text style={s.btnPrimaryTxt}>Invite family</Text></TouchableOpacity>
+    <Text style={{color:C.sub,fontSize:13,marginTop:8,lineHeight:18}}>Each invite is for one person and works for 3 days.</Text>
+    {open>0&&<TouchableOpacity accessibilityRole="button" disabled={busy} onPress={cancel} style={{minHeight:44,justifyContent:'center'}}>
+      <Text style={{color:C.blue,fontSize:15}}>{open===1?'1 invite not used yet. Cancel it':`${open} invites not used yet. Cancel them`}</Text></TouchableOpacity>}
+    {err&&<Text style={{color:C.red,fontSize:14,marginTop:6,lineHeight:20}}>{err}</Text>}
+  </>);
+}
+
 // MEMBERS_V1 / ACCOUNT_DELETE_V1: who can see this home, inviting family, and
 // deleting the account from inside the app (App Store guideline 5.1.1(v)).
 function AccessSection({cfg,onDeleted}:{cfg:CloudCfg;onDeleted:()=>void}){
@@ -2218,9 +2261,7 @@ function AccessSection({cfg,onDeleted}:{cfg:CloudCfg;onDeleted:()=>void}){
           {(u.me||(m?.my_role==='owner'&&u.role!=='owner'))&&<TouchableOpacity onPress={()=>remove(u)} style={{padding:6}}>
             <Text style={{color:C.red,fontSize:14}}>{u.me?'Leave':'Remove'}</Text></TouchableOpacity>}
         </View>))}
-      {m?.my_role==='owner'&&!!m?.setup_code&&(
-        <TouchableOpacity onPress={()=>Share.share({message:`Join me on VIGIL to look after ${site?.name||'our home'}. Install VIGIL, create an account, then tap Add a camera and type this code: ${m.setup_code}`})}
-          style={[s.btnPrimary,{marginTop:12}]}><Text style={s.btnPrimaryTxt}>Invite family</Text></TouchableOpacity>)}
+      {m?.my_role==='owner'&&<InviteFamily cfg={cfg}/>}
       <View style={{marginTop:18,paddingTop:14,borderTopWidth:1,borderTopColor:C.hair}}>
         {!del?(
           <TouchableOpacity hitSlop={SLOP} onPress={()=>{setDel(true);setMsg(null);}}><Text style={{color:C.red,fontSize:15}}>Delete my account</Text></TouchableOpacity>

@@ -89,9 +89,11 @@ def test_everything():
     assert r.status_code == 200 and r.json["sites"][0]["id"] == "home01", r.json
     assert r.json["role"] == "owner", r.json
     assert C.get("/s/home01/camera/status", headers=H).json["online"] is True
-    # second family member with the same code becomes a caregiver
+    # SINGLE_USE_CODE_V1: the card's code is used up; a second family member joins with an invite, as a caregiver
     r2 = C.post("/auth/signup", json={"email": "mom@example.com", "password": "good password", "name": "Mom"})
-    r3 = C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers={"X-VIGIL-Key": r2.json["token"]})
+    assert C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers={"X-VIGIL-Key": r2.json["token"]}).status_code == 409
+    invite = C.post("/auth/site/home01/invites", headers=H).json["code"]
+    r3 = C.post("/auth/claim", json={"code": invite}, headers={"X-VIGIL-Key": r2.json["token"]})
     assert r3.status_code == 200 and r3.json["role"] == "caregiver", r3.json
     roles = dict(gateway.sqlite3.connect(gateway.DB_PATH).execute(
         "SELECT u.email, g.role FROM grants g JOIN users u ON u.id=g.user_id").fetchall())
@@ -164,7 +166,9 @@ def test_members_and_account_deletion():
     assert C.post("/auth/site/home01/members/%d/remove" % dad_id, headers=Hm).status_code == 403
     assert C.post("/auth/site/home01/members/%d/remove" % mom_id, headers=Hd).json["status"] == "ok"
     assert C.get("/auth/me", headers=Hm).json["sites"] == []
-    assert C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers=Hm).json["role"] == "caregiver"
+    assert C.post("/auth/claim", json={"code": "K7Q2M9XD"}, headers=Hm).status_code == 409    # removed means removed
+    invite = C.post("/auth/site/home01/invites", headers=Hd).json["code"]
+    assert C.post("/auth/claim", json={"code": invite}, headers=Hm).json["role"] == "caregiver"
     assert C.post("/auth/delete", json={"password": "nope"}, headers=Hd).status_code == 401
     assert C.post("/auth/delete", json={"password": "new password 1"}, headers=Hd).json["status"] == "ok"
     assert C.post("/auth/login", json={"email": "dad@example.com", "password": "new password 1"}).status_code == 401

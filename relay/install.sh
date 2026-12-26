@@ -100,6 +100,8 @@ if [ -n "$TS_KEY" ]; then
   echo "== Tailscale (remote access from anywhere)"
   command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
   CAM=$(grep '^VIGIL_CAMERA_ID=' /etc/vigil-relay.env | cut -d= -f2)
+  # BOX_TAG_V1: use an auth key made with the tag vigil-box and "single use" (docs/SECURITY.md, part 2), so a
+  # stolen box can never reach your other computers and the key is worth nothing afterwards
   tailscale up --authkey="$TS_KEY" --hostname="vigil-relay-$CAM" --ssh
 fi
 
