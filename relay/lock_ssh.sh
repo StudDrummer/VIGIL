@@ -2,8 +2,8 @@
 # LOCK_SSH_V1: only a computer whose key the box knows can log in; a password typed over the network never works.
 # Matters most in a care home, where many strangers share the Wi-Fi the box is on.
 #
-#   sudo bash ~/VIGIL/relay/lock_ssh.sh          turn it on (refuses if the box knows no key yet)
-#   sudo bash ~/VIGIL/relay/lock_ssh.sh --undo   passwords work again
+#   sudo bash /opt/vigil-src/relay/lock_ssh.sh          turn it on (refuses if the box knows no key yet)
+#   sudo bash /opt/vigil-src/relay/lock_ssh.sh --undo   passwords work again
 #
 # Keep this window open and log in from a second one before closing it.
 set -euo pipefail

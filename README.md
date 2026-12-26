@@ -37,6 +37,9 @@ Where VIGIL is wrong, the error is stated.
 | Fall detection (v4.3) | replayed 12 real alerts from home use | 3 everyday false alarms (bending over, leaning close, sitting on the couch) no longer fire; staged falls still do |
 | Fall detection (v4.5, live) | Oct 24 home test, voice-cued, 8 staged falls + 5 everyday movements | **3/8 falls detected** (sideways-left 2/2), **1/5 false alarms** (kneeling) |
 | Fall detection (v4.6, replay) | the same Oct 24 recordings replayed through the fixed detector | **14/16 falls**, **1/25 everyday flagged**; replay, not a live result |
+| Fall detection (Dec 25, public clips) | 160 clips of 4 people in 3 rooms (GMDCSA24), replayed through the live camera's own steps | **64/68 falls to the floor**, **8/81 ordinary clips flagged** (push-ups, sitting or lying down on the floor). The rules were improved on these same clips, so expect less in a new home |
+| Fall detection (Dec 25, the same clips) | falls onto a bed; two clips side by side as "two people" | **0/11** onto a bed alert; **62/68** with a second person in view |
+| Fall detection (Dec 24, live) | home labs by day and at night, one person | day **6/9** falls, night **4/7** at first try, before the fixes; 3 of 3 night repeats after them. No full live lab since |
 | Identity (v6) | two home sessions, family of four | 9 phantom people in one session, **0** in the next, after adding "Not sure" |
 | Facial landmarks | 4 conditions incl. talking control | **90%** detection rate |
 
@@ -44,7 +47,8 @@ Where VIGIL is wrong, the error is stated.
 height-based step length), so it catches a slower step rate but not shorter
 steps, and the absolute value should not be quoted clinically. Fall
 detection depends on camera view: falls toward the camera are missed more
-often. Frame rate varies between about 7 and 12 fps. Readings vary between 20-second windows, so VIGIL is reliable
+often, and a fall that ends on a bed or sofa does not alert. No home outside
+the developer's family has tested it yet. Frame rate varies between about 7 and 12 fps. Readings vary between 20-second windows, so VIGIL is reliable
 as a trend over days, not as a single measurement. Routine signals
 require the camera to be in the resident's own living space.
 
@@ -182,6 +186,18 @@ is never given to anyone the camera sees.
 
 ---
 
+## Security
+
+A relay box sits in someone else's home, so it is treated as something a
+stranger may one day hold. Each box has its own key and can only send video
+for its own camera, the code on its card makes one owner once, everyone else
+joins with a one-person invite that lasts three days, and one command cuts a
+lost box off. What a stolen box can and cannot do, and what is still open, is
+written down in [docs/SECURITY.md](docs/SECURITY.md). To report a problem, see
+[SECURITY.md](SECURITY.md).
+
+---
+
 ## Repository
 
 ```
@@ -208,10 +224,13 @@ tested `main` to `stable` and can undo it.
 
 ## Status
 
-Running continuously in the developer's home since late September 2026,
-tested on family members only. The iOS app is in TestFlight. Free pilots are planned with adult family homes
-and families near Bellevue, WA. The iOS app includes a self-contained,
-clearly labelled demo mode.
+A working prototype, running in the developer's home since late September
+2026 and tested on family members only. The iOS app (build 32) is in
+TestFlight and includes a clearly labelled demo mode. What has to be true
+before a test home gets one is in [docs/PILOT.md](docs/PILOT.md). A bathroom
+sensor without a camera (60 GHz radar) is being tested and sends no alerts yet.
+Free pilots with adult family homes and families near Bellevue, WA are
+planned for 2027.
 
 ---
 

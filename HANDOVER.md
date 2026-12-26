@@ -3,11 +3,14 @@
 Update this file at the end of every working session (goal, state, decisions, next steps, what failed),
 so the next session (person or agent) can start from here instead of from memory.
 
-## Goal right now
-Pilot-ready for test homes (docs/PILOT.md). Labs on 2026-12-22 (docs/LABS.md): fall_lab day, two people and
-night, identity_lab, pose_compare. Their results decide the next pipeline work.
+## Goal right now (2026-12-26)
+Ready for a two-week run at home, then 1 or 2 homes of people the owner knows in February (docs/PILOT.md). The run starts only
+when the MIT THINK application is in (due December 31) and the bathroom sensor works. Target: one false alert a week or fewer.
 
-## A stolen box is worth nothing (2026-12-26, main only, NOT on stable yet; app build 32)
+Live now: cloud, home01 and home02 on 34f1756 (confirmed with `vigilctl.py boxes`), app build 32 uploaded to TestFlight, the
+new website. The boxes are tagged and walled off in Tailscale (docs/SECURITY.md part 2; the policy carries its own tests).
+
+## A stolen box is worth nothing (shipped to stable 2026-12-26 as 34f1756; app build 32)
 Owner's request: someone holding a box must not be able to break into VIGIL. The rules and what is left: docs/SECURITY.md.
 - SINGLE_USE_CODE_V1: the card's code makes one owner, once. Everyone else joins with a one-time invite from the app
   (InviteFamily in App.tsx, /auth/site/<id>/invites). Cameras that already have an owner are marked as used on first start.
@@ -21,7 +24,8 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - Tests changed because the behaviour changed on purpose: where a second person joined with the card's code they now use an invite
   (test_gateway_accounts, test_rooms_privacy, test_site_settings, test_responder, test_apple_push). test_multi_camera_box: two
   pretend cameras had the same card code.
-- Not tried on a real box, on the live cloud or on a real iPhone yet. Owner still to do: Tailscale tags, GitHub two-step, Tapo password.
+- Running on the live cloud and both real boxes since 2026-12-26. Not tried yet: a real invite from one iPhone to another,
+  `walled_off.sh` on a real box, lost-box on a real box. Owner still to do: GitHub two-step, Tapo password.
 
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
@@ -272,16 +276,22 @@ Cloud:
 
 ## Shipped
 - 9699be0 2026-12-03 (build 18 backend, security fixes, CI); 10ba878 and 10fd357 2026-12-21 (HOMES_V1 and its
-  fixes); 449181a 2026-12-21 (HOME_SYNC_V2). The home Jetson runs `main`, last updated to 63ec46e.
+  fixes); 449181a 2026-12-21 (HOME_SYNC_V2); 704019c 2026-12-25; 34f1756 2026-12-26 (undo: `bash tools/ship.sh undo`). The home Jetson runs `main`, last updated to 63ec46e.
 
 ## Next steps
-1. Owner: "ship it" for main, then build 24 on the Mac and TestFlight.
-2. Labs today; send the tarballs and tables (docs/LABS.md).
-3. Owner decisions, each explained in the product research file: talk through the camera, Apple Critical Alerts
-   request, "privacy time" the person being watched controls, nightly backups and how long to keep them.
-4. After the labs: the ranked model work in docs/LABS.md; native navigation branch; remove the unused helpers in
-   activity_monitor.py (dedup_persons, smoothed_person_count, select_main_person, px_to_m), left alone so the
-   labs measure exactly today's pipeline.
+1. Owner, before the sensor: home02 on an official 5 V 2.5 A supply and closer to the router (Wi-Fi was -85 dBm).
+2. Bathroom sensor arrives 2026-12-27: check, dry room, water off, water on (relay/radar/README.md). No live radar alerts until
+   the results have been read.
+3. Two-week home run, scored with tools/weekly_numbers.py: at most one false fall alert a week.
+4. The vigil-cloud machine's Tailscale sign-in expires in May 2027 and would cut off the home Jetson camera: turn key expiry
+   off for it, or sign it in again before then.
+5. Before money changes hands: YOLOv8 is AGPL-3.0. A closed-source paid product needs an Ultralytics licence, or another model
+   (docs/MODEL_RESEARCH.md lists Apache-2.0 ones). An adult family home in Washington must follow WAC 388-76-10725: the resident
+   asks and agrees, a roommate agrees in writing, an end date is agreed, and it is reviewed and signed every quarter.
+6. Owner decisions still open: talk through the camera, Apple Critical Alerts, "privacy time" the person being watched controls,
+   nightly backups and how long to keep them, a second step for the admin sign-in, which licence the code has.
+7. Later work: native navigation on its own branch; signed updates; /internal/push in its own process; the unused helpers in
+   activity_monitor.py (dedup_persons, smoothed_person_count, select_main_person, px_to_m).
 
 ## What failed before (do not repeat)
 - Copies to the Mac that did not land: always verify md5 or grep before the owner builds.

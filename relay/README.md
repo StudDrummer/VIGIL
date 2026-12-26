@@ -82,7 +82,7 @@ the router (DHCP reservation) also helps, but is not required.
 
 ## Fixing a box from far away
 
-With Tailscale: `ssh vigil@vigil-relay-homeXX` from any computer on your
+With Tailscale: `ssh vigil@vigil-relay-homeXX` (the first two boxes are `vigil-home01` and `vigil-home02` from any computer on your
 Tailscale account. Then:
 
 * `journalctl -u vigil-relay -n 50` what it has been doing

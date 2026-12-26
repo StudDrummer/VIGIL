@@ -2,7 +2,7 @@
 # BOX_TAG_V1: what a thief holding this box could reach. It tries, from the box, to open a connection to every other
 # computer on the owner's Tailscale network, on the ports that matter, and says what answered. Changes nothing.
 #
-#   bash ~/VIGIL/relay/walled_off.sh
+#   bash /opt/vigil-src/relay/walled_off.sh
 #
 # "WALLED OFF" is what you want. See docs/SECURITY.md, part 2.
 command -v tailscale >/dev/null || { echo "Tailscale is not on this box, so there is nothing it could reach that way."; exit 0; }
