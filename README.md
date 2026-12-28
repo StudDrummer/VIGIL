@@ -246,14 +246,6 @@ planned for 2027.
 | MediaMTX, Caddy, Docker | video relay, HTTPS front door and per-camera containers in VIGIL Cloud |
 | React Native, TypeScript, react-native-svg, react-native-health | iOS app and Apple HealthKit |
 
-## Use of AI
-
-Claude (Anthropic), including Claude Code, was the main coding assistant
-and wrote a large share of this code; it also helped find published
-research. Website drafts came from Claude. The developer chose the problem
-and architecture, deployed the hardware, ran every validation listed
-above, and decided what to keep, change or delete.
-
 ---
 
 Not a medical device. VIGIL reports measured changes; it does not
