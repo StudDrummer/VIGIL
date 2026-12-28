@@ -224,8 +224,9 @@ tested `main` to `stable` and can undo it.
 
 ## Status
 
-A working prototype, running in the developer's home since late September
-2026 and tested on family members only. The iOS app (build 32) is in
+A working prototype, tested on family members only. The first systems were
+set up in relatives' homes in India in May 2026, and it has run in the
+developer's home since late September 2026. The iOS app (build 32) is in
 TestFlight and includes a clearly labelled demo mode. What has to be true
 before a test home gets one is in [docs/PILOT.md](docs/PILOT.md). A bathroom
 sensor without a camera (60 GHz radar) is being tested and sends no alerts yet.
