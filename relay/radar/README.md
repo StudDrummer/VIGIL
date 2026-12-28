@@ -19,6 +19,7 @@ IO1 and IO2 stay empty: the same information arrives over TX. Always unplug the 
 - `radar_setup.sh`: turns the pins on, once (`--undo` puts everything back; `--live-on` / `--live-off` for real alerts).
 - `vigil_radar.py`: `check`, `watch`, `test`, `report`, `live`. Python's standard library only.
 - `radar_charts.py`: `charts.html`, `chart-*.svg`, `summary.json` and `roommap.txt`, made after every test and by `report`.
+- `radar_diagnose.py`: run by hand when `check` says the radar did not keep its settings (RADAR_DIAGNOSE_V1). Not installed by the setup.
 - `radar_sim.py`: a pretend sensor for the tests and for rehearsing (`--sim`).
 
 ## Rules
