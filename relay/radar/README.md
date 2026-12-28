@@ -50,3 +50,9 @@ and everything else works without them. The same manual: 4.9-6 V, at least 200 m
 - Its parser drops any message whose length bytes repeat the byte before them, and its angle setting puts part of y where z belongs.
   Neither is used here. The angle is left as the radar has it: mount it flat, facing straight down.
 - Settings only count after the radar restarts; it needs about 10 seconds after power-up before it answers.
+
+## Known from the real sensor (2026-12-28, model R60AFD1, firmware SFD1.JQ-01.00.04.00.20240627.008, on home01)
+
+- SLOW_SETTINGS_V1: settings written back to back and followed at once by the restart are answered but lost. With a pause between
+  them and time to save, height and fall time are kept.
+- It had still forgotten `still_s` and `empty_s` after its restart (300 and 20 again). They are written again at every start; no fall depends on them.

@@ -33,8 +33,8 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
   home02 rehearsed 2026-12-25: works, but its power dips and Wi-Fi is -85 dBm: official 5 V 2.5 A supply and move it first.
 - Order on the day: check, pilot in a dry room, bathroom with water off, bathroom with water on, copy the results.
 - A user on DFRobot's forum got no falls at 2.2 m at full sensitivity, and DFRobot's own test was at 2.7 m: mount it as high as possible.
-- 2026-12-28: first real C1001, on home01 (not home02): it answers, but `check` says it did not keep height_cm, fall_s, still_s, empty_s
-  (sensitivity did). Cause not known yet; radar_diagnose.py (RADAR_DIAGNOSE_V1) shows its raw answers. Do not loosen the check.
+- 2026-12-28: first real C1001, on home01 (not home02): it answers. It lost settings that were sent too fast before its restart
+  (SLOW_SETTINGS_V1, relay/radar/README.md); found with radar_diagnose.py. The fixed program is not confirmed on the real sensor yet.
 - Tests: test_radar.py, test_radar_charts.py, test_radar_setup.py (pretend sensor).
 
 ## State (2026-12-25, shipped to stable that afternoon)

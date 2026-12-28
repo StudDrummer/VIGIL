@@ -47,6 +47,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HEAD, TAIL = b"\x53\x59", b"\x54\x43"
 MAX_DATA = 64
 START_S = float(os.environ.get("VIGIL_RADAR_START_S", "10"))     # it needs 10 s after power-up, a mode change or a restart
+# SLOW_SETTINGS_V1 (2026-12-28, first real C1001, firmware SFD1.JQ-01.00.04): written back to back and restarted at once, it answered
+# every setting and then forgot them. It needs a pause between them and time to save before its restart.
+GAP_S, SAVE_S = START_S * 0.15, START_S
 FALL_MODE = 1
 TICK_S = 0.5
 POLL_S = 0.25                                                     # one question at a time, four a second
@@ -63,6 +66,10 @@ ROTATION_EXTRA = ("fall", "heights", "present", "fall", "heights", "motion", "fa
 # setting -> (control, command, bytes): written only when the radar does not already have the value
 SET = {"height_cm": (0x06, 0x02, 2), "fall_s": (0x83, 0x0C, 4), "sensitivity": (0x83, 0x0D, 1),
        "still_s": (0x83, 0x0A, 4), "empty_s": (0x80, 0x12, 4)}
+# The same radar takes these two but had forgotten them after its restart. Neither decides whether a fall is reported ("still too
+# long" and "nobody here" are separate messages), so for them it is enough that the radar says it has the value now; they are
+# written again at every start. Height, fall time and sensitivity must survive the restart, or it is an error.
+HELD_OK = ("still_s", "empty_s")
 # switched on when the radar offers them; never required: a radar without them still does everything else
 EXTRA_ON = {"heights": ((0x83, 0x15), (0x83, 0x95)), "track": ((0x83, 0x14), (0x83, 0x94))}
 DEFAULTS = {"height_cm": 244, "fall_s": 5, "sensitivity": 3, "still_s": 200, "empty_s": 1}   # DFRobot's fall example, 8 ft ceiling
@@ -185,6 +192,7 @@ class Radar:
         self.last_frame = None                         # monotonic time of the last good frame
         self.heard = {}                                # name -> monotonic time last heard
         self._turn, self._next = 0, 0.0
+        self.want, self.held = {}, []                  # our settings; those it has now but forgets at a restart
         self.extras = {}                               # what it offers beyond fall / no fall
         self.on_tick, self._tick = None, 0.0           # called twice a second while listening
 
@@ -229,12 +237,43 @@ class Radar:
             if before is not None and before != b"\x01":
                 self.ask(c, on, b"\x01", tries=2)
                 new = new or self.ask(qc, q, tries=2) == b"\x01"
-        if new:                                        # DFRobot: settings only count after a restart of the radar
-            self.ask(0x01, 0x02)
-            self.settle()
-        for name, (_on, (qc, q)) in EXTRA_ON.items():
-            self.extras[name] = self.ask(qc, q, tries=2) == b"\x01"
+        if new:
+            self.restart()
+        for name, ((c, on), (qc, q)) in EXTRA_ON.items():
+            now = self.ask(qc, q, tries=2)
+            if new and now is not None and now != b"\x01":      # forgotten at the restart: on until the next one
+                self.ask(c, on, b"\x01", tries=2)
+                now = self.ask(qc, q, tries=2)
+            self.extras[name] = now == b"\x01"
+        if new and self.want:
+            bad = self.hold()
+            if bad:
+                raise RadarError("The radar did not keep these settings: %s. Unplug the box for 10 seconds and try again." % ", ".join(bad))
         return self.extras
+
+    def restart(self):
+        """DFRobot: settings only count after a restart of the radar. First give it time to save them."""
+        self.settle(SAVE_S)
+        self.ask(0x01, 0x02)
+        self.settle()
+
+    def write(self, names):
+        for k in names:
+            ctrl, cmd, size = SET[k]
+            self.ask(ctrl, cmd, int(self.want[k]).to_bytes(size, "big"))
+            self.settle(GAP_S)
+
+    def wrong(self):
+        return [k for k in SET if self.get(k) != self.want[k]]
+
+    def hold(self):
+        """After a restart: writes again what it may forget. Returns the settings that are still not right."""
+        lost = self.wrong()
+        if lost and all(k in HELD_OK for k in lost):
+            self.held = lost
+            self.write(lost)
+            lost = self.wrong()
+        return lost
 
     def ask(self, ctrl, cmd, data=b"\x0f", tries=3, wait=1.0):
         """One question, the data of its answer, or None."""
@@ -271,7 +310,8 @@ class Radar:
 
     def configure(self, want, say=lambda m: None):
         """Fall mode and our settings, checked by reading them back. Writes only what differs."""
-        want = dict(DEFAULTS, **{k: v for k, v in want.items() if v is not None})
+        want = self.want = dict(DEFAULTS, **{k: v for k, v in want.items() if v is not None})
+        bad = []
         for attempt in range(3):
             if self.get("mode") != FALL_MODE:
                 say("switching it to fall detection (%.0f seconds)" % START_S)
@@ -279,16 +319,15 @@ class Radar:
                 self.settle()
                 if self.get("mode") != FALL_MODE:
                     continue
-            wrong = [k for k in SET if self.get(k) != want[k]]
+            wrong = self.wrong()
             if not wrong:
                 return self.settings()
             say("saving its settings: %s" % ", ".join("%s=%s" % (k, want[k]) for k in wrong))
-            for k in wrong:
-                ctrl, cmd, size = SET[k]
-                self.ask(ctrl, cmd, int(want[k]).to_bytes(size, "big"))
-            self.ask(0x01, 0x02)                       # DFRobot: settings only count after a restart of the radar
-            self.settle()
-        bad = [k for k in SET if self.get(k) != want[k]]
+            self.write(wrong)
+            self.restart()
+            bad = self.hold()
+            if not bad and self.get("mode") == FALL_MODE:
+                return self.settings()
         if self.get("mode") != FALL_MODE:
             raise RadarError("The radar will not switch to fall detection. Unplug the box for 10 seconds and try again.")
         if bad:
@@ -640,7 +679,7 @@ def cmd_test(args):
     if again:
         say("Carrying on with %s: %d of %d done." % (os.path.basename(folder), len(done), args.total))
     else:
-        s["settings"], s["box"], s["extras"] = got, box_facts(), extras
+        s["settings"], s["held"], s["box"], s["extras"] = radar.settings() if extras else got, radar.held, box_facts(), extras
         save_json(os.path.join(folder, "session.json"), s)
         say("New test: %s, water %s, radar %d cm above the floor. %d trials." % (args.place, args.water, args.height, args.total))
     if args.sim:
@@ -864,6 +903,9 @@ def cmd_check(args):
         got = r.configure({"height_cm": args.height}, lambda m: say("          " + m))
         ok("fall detection, %d cm above the floor, waits %d s, sensitivity %d" % (got["height_cm"], got["fall_s"], got["sensitivity"]))
     extras = r.switch_extras()
+    if r.held:
+        say("  [ -- ]  It forgets %s when it loses power. That is fine: VIGIL sets them again at every start, and falls do not depend on them."
+            % " and ".join({"still_s": "the lying-still time", "empty_s": "the empty-room time"}[k] for k in r.held))
     bad0 = r.parser.bad
     run_for(r, args.seconds)
     bad = r.parser.bad - bad0
