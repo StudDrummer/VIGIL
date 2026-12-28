@@ -741,6 +741,23 @@ def wilson(k, n, z=1.96):
     return max(0.0, mid - half), min(1.0, mid + half)
 
 
+BY_PERSON = "a person, controlled fall on the mat"
+
+
+def cmd_relabel(args):
+    """RELABEL_V1: a person did the falls the program calls dummy drops. A person counted as a dummy is a false statement in a
+    report, so this says who fell. The recordings and the results are not touched, and the report says it was corrected."""
+    path = os.path.join(results_dir(args.sim), os.path.basename(args.folder.rstrip("/")), "session.json")
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        raise RadarError("There is no test called %s in %s." % (args.folder, results_dir(args.sim)))
+    s["by_person"] = {"why": args.why, "at": stamp()}
+    save_json(path, s)
+    return cmd_report(args)
+
+
 def sessions(sim):
     out = []
     for d in sorted(glob.glob(os.path.join(results_dir(sim), "20*"))):
@@ -750,6 +767,8 @@ def sessions(sim):
         except (OSError, ValueError):
             continue
         s["folder"], s["trials"] = os.path.basename(d), read_lines(os.path.join(d, "trials.jsonl"))
+        if s.get("by_person"):                         # RELABEL_V1: only the reading changes; trials.jsonl stays as it was recorded
+            s["trials"] = [dict(t, kind="mat", what=BY_PERSON, recorded_as="dummy drop") if t.get("kind") == "drop" else t for t in s["trials"]]
         out.append(s)
     return out
 
@@ -766,7 +785,7 @@ def summarize(sim):
         good = [t for t in ts if t.get("ok")]
         k = lambda kind: [t for t in good if t["kind"] == kind]
         row = {"place": place, "water": water, "height_cm": h, "fall_s": fs, "sensitivity": sens,
-               "sessions": len(ss), "finished": all(s.get("done") for s in ss), "redone": len(ts) - len(good)}
+               "corrected": [s["by_person"]["why"] for s in ss if s.get("by_person")], "sessions": len(ss), "finished": all(s.get("done") for s in ss), "redone": len(ts) - len(good)}
         for kind in ("drop", "mat"):
             hit = [t for t in k(kind) if t["alarms"]]
             row[kind + "s"], row[kind + "s_detected"] = len(k(kind)), len(hit)
@@ -795,10 +814,11 @@ def report_text(sim):
     for r in rows:
         out += ["", "%s, water %s   (radar at %d cm, waits %d s, sensitivity %d)%s" % (
             r["place"], r["water"], r["height_cm"], r["fall_s"], r["sensitivity"], "" if r["finished"] else "   NOT FINISHED")]
-        out.append("  Dummy drops detected     " + share(r["drops_detected"], r["drops"], r["drop_range"]) +
+        if r["drops"] or not r["mats"]:
+            out.append("  Dummy drops detected     " + share(r["drops_detected"], r["drops"], r["drop_range"]) +
                    (", after %.1f s (middle value)" % r["drop_median_s"] if r["drop_median_s"] is not None else ""))
         if r["mats"]:
-            out.append("  Adult mat falls detected " + share(r["mats_detected"], r["mats"], r["mat_range"]) +
+            out.append("  Falls by a person, found " + share(r["mats_detected"], r["mats"], r["mat_range"]) +
                        (", after %.1f s (middle value)" % r["mat_median_s"] if r["mat_median_s"] is not None else ""))
         out.append("  Movements with a false alarm  " + share(r["moves_false"], r["moves"], r["move_range"]))
         out += ["      - " + m for m in r["moves_named"]]
@@ -807,10 +827,12 @@ def report_text(sim):
                 r["empty_alarms"], "" if r["empty_alarms"] == 1 else "s", r["empty_min"], 100 * r["empty_person"]))
         if r["during_old_fall"]:
             out.append("  Still stuck on the last fall when dropped: %d (a new fall cannot show then; counted as missed)" % r["during_old_fall"])
+        out += ["  Corrected: the falls recorded as dummy drops were done by a person. " + w for w in r["corrected"]]
         if r["redone"]:
             out.append("  Done again               %d (each with its reason, in trials.jsonl)" % r["redone"])
-    out += ["", "Range: where the true rate probably lies (95%). With 10 trials it is wide; say so when you quote it.",
-            "A dummy does not breathe or move like a person: call these dummy drops, not falls."]
+    out += ["", "Range: where the true rate probably lies (95%). With 10 trials it is wide; say so when you quote it."]
+    if any(r["drops"] for r in rows):
+        out.append("A dummy does not breathe or move like a person: call these dummy drops, not falls.")
     return "\n".join(out)
 
 
@@ -821,7 +843,7 @@ def write_report(sim):
     with open(os.path.join(base, "report.txt"), "w") as f:
         f.write(report_text(sim).strip() + "\n")
     cols = ["folder", "place", "water", "height_cm", "simulated", "n", "kind", "what", "at", "seconds", "alarms", "first_alarm_s",
-            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note"]
+            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note", "recorded_as"]
     with open(os.path.join(base, "all_trials.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, cols, extrasaction="ignore")
         w.writeheader()
@@ -1134,14 +1156,16 @@ def height(v):
 def parser():
     p = argparse.ArgumentParser(description="VIGIL bathroom radar (DFRobot C1001)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    c = {n: sub.add_parser(n) for n in ("check", "watch", "test", "report", "live")}
+    c = {n: sub.add_parser(n) for n in ("check", "watch", "test", "report", "relabel", "live")}
     for n, x in c.items():
         x.add_argument("--sim", action="store_true", help="rehearse with a pretend sensor")
         x.add_argument("--port", help=argparse.SUPPRESS)
-        if n != "report":
+        if n not in ("report", "relabel"):
             x.add_argument("--height", type=height, required=n == "test", help="floor to radar, in cm")
     c["check"].add_argument("--loopback", action="store_true", help="test the Pi's own pins with one wire, no radar")
     c["check"].add_argument("--seconds", type=int, default=10, help=argparse.SUPPRESS)
+    c["relabel"].add_argument("--folder", required=True, help="the test's folder name")
+    c["relabel"].add_argument("--why", required=True, help="who fell, and why it was recorded as a dummy")
     t = c["test"]
     t.add_argument("--place", required=True, help="which room, for example upstairs-bath")
     t.add_argument("--water", required=True, choices=("off", "on"), help="is the shower running?")
@@ -1169,12 +1193,12 @@ def main(argv=None):
     args = parser().parse_args(argv)
     sim = None
     try:
-        if args.sim and args.cmd not in ("report", "live"):
+        if args.sim and args.cmd not in ("report", "relabel", "live"):
             sys.path.insert(0, HERE)
             import radar_sim
             sim = radar_sim.start(people=True)
             args.port = sim.path
-        return {"check": cmd_check, "watch": cmd_watch, "test": cmd_test, "report": cmd_report, "live": cmd_live}[args.cmd](args)
+        return {"check": cmd_check, "watch": cmd_watch, "test": cmd_test, "report": cmd_report, "relabel": cmd_relabel, "live": cmd_live}[args.cmd](args)
     except RadarError as e:
         say("  [FIX ]  %s" % e)
         return 1

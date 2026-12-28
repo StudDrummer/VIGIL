@@ -58,3 +58,13 @@ and everything else works without them. The same manual: 4.9-6 V, at least 200 m
 - `still_s` and `empty_s` were lost once when the restart came 2 to 3 s after them, and kept when it came 10 s after. If a radar does
   forget them, they are written again at every start; no fall depends on them.
 - Height bands (83 0E / 83 8E) do arrive on the real C1001. At the start of `check` it may say "went quiet" once: nothing had been asked yet.
+
+## First falls (2026-12-28, home01, living room, dry, 225 cm, one person, no dummy)
+
+- The radar's own alarm found 6 of 8 falls; 0 of 4 movements and 1 empty minute raised none. Recorded as 4 "dummy drops" and 4 mat falls,
+  but a person did all 8: corrected with `relabel` (RELABEL_V1), which leaves the recordings alone.
+- In both misses the height bands show the person on the floor (93 to 100% of points below 0.5 m), then the points fade to almost none
+  within about 5 s. No radar silence and no damaged message was seen; an electrical cause is neither shown nor ruled out.
+- LOW_SHARE_V1, an idea made AFTER seeing these 8 falls, so they cannot prove it: "one height report with 10 or more points, 85% or more of
+  them below 0.5 m". It fits all 8 falls and none of the 4 movements, but one movement reached 84%. Test it, unchanged, on NEW falls and
+  movements before saying anything about it. It alerts nobody. ROOM_MAP_V1 stays as it was fixed.

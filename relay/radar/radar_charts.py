@@ -135,7 +135,7 @@ def chart_rates(rows, sim):
         where = "%s, shower %s" % (r["place"], r["water"])
         c = WET if r["water"] == "on" else DRY
         for label, k, n, rng in (("dummy drops found", r["drops_detected"], r["drops"], r["drop_range"]),
-                                 ("adult mat falls found", r["mats_detected"], r["mats"], r["mat_range"]),
+                                 ("falls by a person, found", r["mats_detected"], r["mats"], r["mat_range"]),
                                  ("movements, false alarm", r["moves_false"], r["moves"], r["move_range"])):
             if n:
                 lines.append((where, label, k, n, rng, ALARM if "false" in label else c))
