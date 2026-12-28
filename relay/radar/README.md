@@ -55,4 +55,6 @@ and everything else works without them. The same manual: 4.9-6 V, at least 200 m
 
 - SLOW_SETTINGS_V1: settings written back to back and followed at once by the restart are answered but lost. With a pause between
   them and time to save, height and fall time are kept.
-- It had still forgotten `still_s` and `empty_s` after its restart (300 and 20 again). They are written again at every start; no fall depends on them.
+- `still_s` and `empty_s` were lost once when the restart came 2 to 3 s after them, and kept when it came 10 s after. If a radar does
+  forget them, they are written again at every start; no fall depends on them.
+- Height bands (83 0E / 83 8E) do arrive on the real C1001. At the start of `check` it may say "went quiet" once: nothing had been asked yet.
