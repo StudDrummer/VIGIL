@@ -468,7 +468,8 @@ MOVES = [
 TEXT = {"empty": "EMPTY ROOM. Everyone leaves and the door stays as it will be in real use.",
         "move": "EVERYDAY MOVEMENT",
         "drop": "DUMMY DROP. Hold the dummy upright beside the mat, let go when it says NOW, then step back.",
-        "mat": "MAT FALL by an adult volunteer. Dry room, thick mat, second person watching. Stay down 15 seconds."}
+        "mat": "MAT FALL by an adult volunteer. Dry room, thick mat, second person watching. Stay down 15 seconds.",
+        "lie": "LYING DOWN ON PURPOSE. Slowly, onto the mat, and lie still until it says DONE. Not a fall, and counted on its own."}
 
 
 # SHORT_TEST_V1, decided 2026-12-25 before any real data: the shower runs about as long as one shower. Everyday movements and
@@ -479,8 +480,51 @@ SHORT = {"empty": {"off": 2, "on": 1}, "moves": 5, "drops": 8, "move_s": 20, "fa
 # the five that look most like a fall come first in the short test: sitting, bending, crouching, kneeling, a dropped towel
 SHORT_MOVES = [1, 3, 4, 5, 6]
 
+# CONFIRM_TEST_V1, fixed on 2026-12-28, after the first 8 falls and before any of these: does what the pilot suggested hold on NEW falls?
+# One dry room, the pilot's height and settings, falls by a person only (nothing here is ever called a dummy). Every trial is recorded for
+# the same 30 s, found or not, so falls and look-alikes get the same chances and it shows how long a still person stays visible.
+# Fall and look-alike take turns in this order; the mat moves once, halfway. Three questions, answered by radar_charts.confirm():
+#   1. the radar's own alarm: falls found of 10, look-alikes that set it off of 10
+#   2. LOW_SHARE_V1, not changed: the same two counts, and the two alarms together
+#   3. after a fall, when do fewer than 10 points remain?
+# Lying down on purpose is reported on its own: on a bathroom floor it may deserve an alert, so it is neither a fall nor a mistake.
+# The pilot's 8 falls suggested the rule, so they are never added to these.
+CONFIRM = {"empty_min": 2, "seconds": 30, "count_s": 3, "leave_s": 20}
+LOOKALIKES = {"sit": "Sit down on a chair, wait 5 seconds, stand up", "bend": "Bend down and pick something up off the floor",
+              "crouch": "Crouch as if reaching into a low cupboard, then stand up",
+              "kneel": "Kneel to tie a shoe, then stand up", "floor": "Sit down on the floor and stay sitting until it says DONE"}
+CONFIRM_ORDER = (("under the radar", ("forward", "sit", "left", "floor", "bend", "right", "lie", "kneel", "forward", "crouch", "left")),
+                 ("one big step to the side of the radar", ("kneel", "right", "bend", "forward", "floor", "lie", "left", "sit", "right", "crouch", "forward")))
+
+# ROOM_STATES_V1, fixed on 2026-12-28 before any bathroom data: what does an EMPTY bathroom look like to this radar when it is quiet, with
+# the fan, after a flush and with the shower? Then five ordinary movements in the same state. Nobody falls and no dummy is needed.
+# The shower's part is its own run (--water on), so the water is on for about 7 minutes.
+ROOM_STATES = {"off": (("quiet: fan off, no water", 150, None, "Fan off, all water off."), ("fan on", 150, None, "Turn the fan on. No water."),
+                       ("toilet flushed", 60, 8, "Fan off. Flush, press Enter at once and leave.")),
+               "on": (("shower on", 150, None, "Turn the shower on, cold or lukewarm (no steam). Fan off."),)}
+ROOM_MOVES = (1, 2, 3, 4, 9)
+ROOM = {"move_s": 20, "count_s": 5, "leave_s": 20}
+
+
+def design_plan(args):
+    plan = []
+    if args.confirm:
+        plan.append({"kind": "empty", "what": "empty room, quiet", "seconds": CONFIRM["empty_min"] * 60})
+        for spot, order in CONFIRM_ORDER:
+            for x in order:
+                kind = x if x == "lie" else "move" if x in LOOKALIKES else "mat"
+                what = {"lie": "lie down slowly on the mat", "move": LOOKALIKES.get(x), "mat": "a person, controlled fall on the mat, %s" % x}[kind]
+                plan.append({"kind": kind, "what": what, "spot": spot, "seconds": CONFIRM["seconds"]})
+    else:
+        for what, secs, leave, do in ROOM_STATES[args.water]:
+            plan.append({"kind": "empty", "what": what, "seconds": secs, "do": do, "leave": leave})
+        plan += [{"kind": "move", "what": MOVES[i], "seconds": ROOM["move_s"]} for i in ROOM_MOVES]
+    return plan
+
 
 def make_plan(args):
+    if design(args):
+        return [dict(p, n=i + 1) for i, p in enumerate(design_plan(args))]
     plan = []
     if args.empty_min > 0:
         plan.append({"kind": "empty", "what": "empty room, water %s" % args.water, "seconds": args.empty_min * 60})
@@ -491,6 +535,10 @@ def make_plan(args):
     return [dict(p, n=i + 1) for i, p in enumerate(plan)]
 
 
+def design(args):
+    return "confirm" if args.confirm else "room" if args.room_check else ""
+
+
 def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40]
 
@@ -499,7 +547,7 @@ def open_session(args):
     """A new folder, or the unfinished one for this same room and water."""
     base = results_dir(args.sim)
     os.makedirs(base, exist_ok=True)
-    tail = "_%s%s_water-%s" % (slug(args.place), "-pilot" if args.pilot else "", args.water)
+    tail = "_%s%s_water-%s" % (slug(args.place), "-pilot" if args.pilot else "-" + design(args) if design(args) else "", args.water)
     if not args.new:
         for d in sorted(glob.glob(os.path.join(base, "*" + tail + "*")), reverse=True):
             try:
@@ -507,7 +555,7 @@ def open_session(args):
                     s = json.load(f)
             except (OSError, ValueError):
                 continue
-            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height or bool(s.get("quick")) != bool(args.quick):
+            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height or bool(s.get("quick")) != bool(args.quick) or s.get("design", "") != design(args):
                 continue
             return d, s, True
     d0 = d = os.path.join(base, time.strftime("%Y-%m-%d_%H%M") + tail)
@@ -515,8 +563,8 @@ def open_session(args):
     while os.path.exists(d):
         d, k = "%s_%d" % (d0, k), k + 1
     os.makedirs(d)
-    s = {"place": args.place + (" (pilot)" if args.pilot else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
-         "quick": bool(args.quick), "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
+    s = {"place": args.place + (" (pilot)" if args.pilot else " (%s)" % {"confirm": "new falls", "room": "empty room"}[design(args)] if design(args) else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
+         "quick": bool(args.quick), "design": design(args), "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
          "plan": make_plan(args)}
     save_json(os.path.join(d, "session.json"), s)
     return d, s, False
@@ -597,9 +645,17 @@ def wait_clear(radar, limit):
 
 def one_trial(radar, rec, t, args, first_of_kind):
     say()
-    say("Trial %d of %d   %s" % (t["n"], args.total, TEXT[t["kind"]] if first_of_kind or t["kind"] != "move" else TEXT["move"]))
+    say("Trial %d of %d   %s" % (t["n"], args.total, "FALL onto the thick mat, second person watching." if t.get("spot") and t["kind"] == "mat"
+        else TEXT[t["kind"]] if first_of_kind or t["kind"] != "move" else TEXT["move"]))
     if t["kind"] == "move":
         say("   " + t["what"])
+    if t.get("spot"):
+        say("   Where: %s" % t["spot"])
+        if t["kind"] == "mat":
+            say("   Fall: from kneeling, %s. Lie still until it says DONE." % {"forward": "forward onto your hands"}.get(
+                t["what"].split(", ")[-1], "to your " + t["what"].split(", ")[-1]))
+    if t.get("do"):
+        say("   " + t["do"])
     if t["kind"] == "empty":
         a = ask_person("   Press Enter, then leave. It records for %d minute%s by itself. " % (round(t["seconds"] / 60), "" if round(t["seconds"] / 60) == 1 else "s"))
     else:
@@ -611,12 +667,12 @@ def one_trial(radar, rec, t, args, first_of_kind):
         if radar.quiet_s() > SILENT_S:
             raise RadarError("The radar stopped answering. Check the wires, then run the same command: it carries on from this trial.")
     stuck = radar.state.get("fall") == 1
-    count = args.leave_s if t["kind"] == "empty" else args.count_s
+    count = (args.leave_s if t.get("leave") is None else min(args.leave_s, t["leave"])) if t["kind"] == "empty" else args.count_s
     for i in range(int(count), 0, -1):
         if t["kind"] != "empty" or i % 10 == 0 or i <= 3:
             say("   %d" % i)
         run_for(radar, 1.0)
-    if t["kind"] in ("drop", "mat", "move"):
+    if t["kind"] != "empty":
         say("   NOW")
     before = len(rec.falls)
     t0 = time.monotonic()
@@ -632,10 +688,14 @@ def one_trial(radar, rec, t, args, first_of_kind):
     silent, seen = run_for(radar, t["seconds"], tick, found if args.quick and t["kind"] in ("drop", "mat") else None)
     recorded = time.monotonic() - t0
     rec.trial = None
+    if t.get("spot"):
+        say("   DONE. Get up slowly.")
     hits = [f - t0 for f in rec.falls[before:]]
     out = {"n": t["n"], "kind": t["kind"], "what": t["what"], "at": began, "seconds": t["seconds"], "recorded_s": round(recorded, 1),
            "alarms": len(hits), "first_alarm_s": round(hits[0], 1) if hits else None,
            "person_seen": round(seen, 3), "radar_silent_s": round(silent, 1), "started_during_old_fall": stuck, "ok": True, "note": ""}
+    if t.get("spot"):
+        out["spot"] = t["spot"]
     if silent > max(5.0, 0.1 * t["seconds"]):
         out.update(ok=False, note="radar silent for %.0f s" % silent)
         say("   The radar was silent for part of this one, so it does not count. It will be done again.")
@@ -653,6 +713,8 @@ def one_trial(radar, rec, t, args, first_of_kind):
     if out["ok"]:
         if t["kind"] in ("drop", "mat"):
             say("   Result: %s" % ("DETECTED after %.1f s" % hits[0] if hits else "MISSED"))
+        elif t["kind"] == "lie":
+            say("   Result: %s" % ("the radar called it a fall after %.1f s" % hits[0] if hits else "no alarm"))
         else:
             say("   Result: %s" % ("FALSE ALARM (%d)" % len(hits) if hits else "no false alarm"))
     else:
@@ -661,6 +723,15 @@ def one_trial(radar, rec, t, args, first_of_kind):
 
 
 def cmd_test(args):
+    if design(args):
+        if args.quick or args.pilot or (args.confirm and args.room_check):
+            raise RadarError("--confirm and --room-check are tests of their own. Leave out --quick and --pilot, and use one at a time.")
+        if (args.fall_s, args.sensitivity) != (DEFAULTS["fall_s"], DEFAULTS["sensitivity"]):
+            raise RadarError("This test keeps the pilot's settings, so that nothing but the falls is new. Leave out --fall-s and --sensitivity.")
+        if args.confirm and args.water == "on":
+            raise RadarError("Falls by a person are only for a dry room. Run them with --water off.")
+        args.count_s, args.leave_s = ((CONFIRM if args.confirm else ROOM)[k] for k in ("count_s", "leave_s"))
+        args.mat_falls = 0
     if args.quick:
         args.empty_min, args.moves, args.drops = SHORT["empty"][args.water], SHORT["moves"], SHORT["drops"]
         args.move_s, args.fall_window_s, args.count_s, args.leave_s = (SHORT[k] for k in ("move_s", "fall_window_s", "count_s", "leave_s"))
@@ -685,7 +756,11 @@ def cmd_test(args):
     if args.sim:
         say("SIMULATED: this is a rehearsal with a pretend sensor. Never use these numbers.")
     say("No alert is sent to anyone during a test.")
-    if args.water == "on":
+    if args.confirm:
+        say("SAFETY: dry room, thick mat, falls from kneeling only, and an adult watching the whole time. Stop if anything hurts.")
+    if args.room_check:
+        say("SAFETY: nobody falls in this one. The box and its plug stay away from the water; dry your hands before you touch anything.")
+    elif args.water == "on":
         say("SAFETY: the mat and the dummy stay on dry floor, outside the shower. Wipe up any water before the next trial.")
     rec = Recorder(radar, folder)
     # a dropped Wi-Fi connection must not kill the trial in progress
@@ -710,6 +785,7 @@ def cmd_test(args):
         write_report(args.sim)
         give_back(results_dir(args.sim))
     say(report_text(args.sim))
+    say(design_text(args.sim))
     if args.pilot and s.get("done"):
         say("\n" + pilot_verdict([t for t in read_lines(trials) if t.get("ok")]))
     return 0
@@ -836,6 +912,15 @@ def report_text(sim):
     return "\n".join(out)
 
 
+def design_text(sim):
+    """What the two newest tests say, written by radar_charts beside the report. Empty when neither was done."""
+    try:
+        with open(os.path.join(results_dir(sim), "newtests.txt")) as f:
+            return "\n" + f.read().strip()
+    except OSError:
+        return ""
+
+
 def write_report(sim):
     base = results_dir(sim)
     if not os.path.isdir(base):
@@ -843,7 +928,7 @@ def write_report(sim):
     with open(os.path.join(base, "report.txt"), "w") as f:
         f.write(report_text(sim).strip() + "\n")
     cols = ["folder", "place", "water", "height_cm", "simulated", "n", "kind", "what", "at", "seconds", "alarms", "first_alarm_s",
-            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note", "recorded_as"]
+            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note", "recorded_as", "spot"]
     with open(os.path.join(base, "all_trials.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, cols, extrasaction="ignore")
         w.writeheader()
@@ -862,6 +947,7 @@ def cmd_report(args):
     write_report(args.sim)
     give_back(results_dir(args.sim))
     say(report_text(args.sim))
+    say(design_text(args.sim))
     if summarize(args.sim):
         say("\nFiles: %s" % results_dir(args.sim))
     return 0
@@ -1175,6 +1261,8 @@ def parser():
     t.add_argument("--mat-falls", type=int, default=0, help="controlled falls by an adult volunteer, dry room only")
     t.add_argument("--pilot", action="store_true", help="the short first test in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls")
     t.add_argument("--quick", action="store_true", help="the short version: about 10 minutes a room, the shower on for about 9")
+    t.add_argument("--confirm", action="store_true", help="new falls by a person against look-alikes, in a dry room: about 25 minutes")
+    t.add_argument("--room-check", action="store_true", help="an empty bathroom: quiet, fan, flush, shower. No falls")
     t.add_argument("--new", action="store_true", help="start again instead of carrying on")
     t.add_argument("--move-s", type=float, default=30, help=argparse.SUPPRESS)
     t.add_argument("--fall-window-s", type=float, default=45, help=argparse.SUPPRESS)

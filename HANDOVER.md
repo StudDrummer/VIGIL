@@ -37,7 +37,10 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
   (SLOW_SETTINGS_V1, relay/radar/README.md); found with radar_diagnose.py. Confirmed on the real sensor: all settings
   kept, height bands arrive, 0 damaged messages. Dry-room pilot the
   same day: 6 of 8 falls by a person found, no dummy yet; see "First falls" in relay/radar/README.md. Next: a home-made dummy, dry room first.
-- Tests: test_radar.py, test_radar_charts.py, test_radar_setup.py (pretend sensor).
+- CONFIRM_TEST_V1, ROOM_STATES_V1 (2026-12-28, main only): `test --confirm` (new falls against look-alikes, a person only) and
+  `test --room-check` (empty bathroom: quiet, fan, flush, shower). Rules fixed before the data; see relay/radar/README.md. Owner runs both
+  before MIT THINK is submitted (2026-12-31). Camera fall and names lab: weekend of 2027-01-02, plan at the top of docs/LABS.md.
+- Tests: test_radar.py, test_radar_charts.py, test_radar_new_falls.py, test_radar_setup.py (pretend sensor).
 
 ## State (2026-12-25, shipped to stable that afternoon)
 "Fix everything on the not-perfect-yet list", app build 31. Each item has a marker in the code and a test.

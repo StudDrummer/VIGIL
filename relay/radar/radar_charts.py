@@ -109,6 +109,77 @@ def room_text(maps, sim):
     return "\n".join(out)
 
 
+# ------------------------------------------------------------------ CONFIRM_TEST_V1 and ROOM_STATES_V1 (rules in vigil_radar.py)
+def low_share(rows):
+    """LOW_SHARE_V1, exactly as written down after the pilot: seconds until one height report with 10 or more points, 85% or more
+    of them below half a meter. None if there is none."""
+    return next((r["s"] for r in rows if r.get("heights") and r["heights"][0] >= 10 and r["heights"][1] >= 85), None)
+
+
+def faded(rows):
+    """After the person is on the floor (as LOW_SHARE_V1 sees it): seconds until a report with fewer than 10 points."""
+    down = low_share(rows)
+    return None if down is None else next((r["s"] for r in rows if r["s"] > down and r.get("heights") and r["heights"][0] < 10), None)
+
+
+def confirm(session):
+    """Counts for one session: {kind: {n, radar, low, either, unseen}}. unseen: trials without any height report."""
+    out = {}
+    for t in session["good"]:
+        if t["kind"] == "empty":
+            continue
+        d = out.setdefault(t["kind"], {"n": 0, "radar": 0, "low": 0, "either": 0, "unseen": 0, "faded": []})
+        radar, low_ = bool(t["alarms"]), low_share(t["series"]) is not None
+        d["n"] += 1
+        d["radar"] += radar
+        d["low"] += low_
+        d["either"] += radar or low_
+        d["unseen"] += not any(r.get("heights") for r in t["series"])
+        if t["kind"] == "mat":
+            d["faded"].append(faded(t["series"]))
+    return out
+
+
+def new_tests_text(ss, sim):
+    out = []
+    for s in ss:
+        kind = s.get("design")
+        if not kind:
+            continue
+        out += ["", "%s, water %s, radar at %d cm%s" % (s["place"], s["water"], s["settings_wanted"]["height_cm"], "" if s.get("done") else "   NOT FINISHED")]
+        if kind == "confirm":
+            c = confirm(s)
+            for k, label in (("mat", "Falls by a person, found"), ("move", "Look-alikes, false alarm"), ("lie", "Lying down on purpose, alarm")):
+                if k in c:
+                    d = c[k]
+                    out.append("  " + label)
+                    for which, name in (("radar", "the radar's own alarm"), ("low", "LOW_SHARE_V1 (tested unchanged)"), ("either", "either one")):
+                        out.append("    %-33s %s" % (name, vr.share(d[which], d["n"], vr.wilson(d[which], d["n"]))))
+                    if d["unseen"]:
+                        out.append("    no height report came in %d of them (LOW_SHARE_V1 cannot find those)" % d["unseen"])
+            f = c.get("mat", {}).get("faded", [])
+            gone = sorted(x for x in f if x is not None)
+            if f:
+                out.append("  Lying still after a fall: under 10 points left within 30 s in %d of %d%s" % (
+                    len(gone), len(f), ", first at %.0f to %.0f s" % (gone[0], gone[-1]) if gone else ""))
+        else:
+            for t in s["good"]:
+                h = [r["heights"][0] for r in t["series"] if r.get("heights")]
+                m = [r["move"] for r in t["series"] if r.get("move") is not None]
+                if t["kind"] == "empty":
+                    out.append("  Empty, %-26s person seen %3.0f%% of the time, movement %3.0f of 100, points %3.0f (most %d), %d alarm%s" % (
+                        t["what"], 100 * t["person_seen"], sum(m) / len(m) if m else 0, sum(h) / len(h) if h else 0, max(h or [0]),
+                        t["alarms"], "" if t["alarms"] == 1 else "s"))
+            mv = [t for t in s["good"] if t["kind"] == "move"]
+            if mv:
+                k = sum(1 for t in mv if t["alarms"])
+                out.append("  Ordinary movements, false alarm   " + vr.share(k, len(mv), vr.wilson(k, len(mv))))
+    if not out:
+        return ""
+    return "\n".join(["SIMULATED. NOT REAL DATA." if sim else "The new tests, by the rules written down on 2026-12-28 before them"] + out + [
+        "", "One room and one person: a first look. The pilot's 8 falls suggested LOW_SHARE_V1, so they are not added here."])
+
+
 # ------------------------------------------------------------------ drawing
 def esc(s):
     return html.escape(str(s), quote=True)
@@ -226,6 +297,10 @@ def write(sim):
         f.write(room_text(maps, sim) + "\n")
     vr.save_json(os.path.join(base, "summary.json"), {"simulated": bool(sim), "made": vr.stamp(), "rows": rows, "room_map": maps,
                                                       "height_bands": any(r.get("heights") for s in ss for t in s["good"] for r in t["series"])})
+    new = new_tests_text(ss, sim)
+    if new:
+        with open(os.path.join(base, "newtests.txt"), "w") as f:
+            f.write(new + "\n")
     figs = [("rates", chart_rates(rows, sim)), ("drops", chart_drops(ss, sim)), ("empty", chart_empty(ss, sim))]
     for name, x in figs:
         if x:
@@ -233,8 +308,9 @@ def write(sim):
                 f.write(x)
     page = ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Bathroom radar results</title>'
             '<style>body{font-family:Helvetica,Arial,sans-serif;margin:24px auto;max-width:800px;color:%s;background:#fff}svg{max-width:100%%;height:auto;margin:12px 0}'
-            'pre{white-space:pre-wrap;font-size:14px;line-height:1.5}</style><h1>Bathroom radar results</h1>%s%s<h2>The numbers</h2><pre>%s</pre><h2>Room map</h2><pre>%s</pre></html>' % (
+            'pre{white-space:pre-wrap;font-size:14px;line-height:1.5}</style><h1>Bathroom radar results</h1>%s%s<h2>The numbers</h2><pre>%s</pre>%s<h2>Room map</h2><pre>%s</pre></html>' % (
                 INK, "<p><strong>SIMULATED: a rehearsal with a pretend sensor. Not real data.</strong></p>" if sim else "",
-                "".join(x for _n, x in figs if x), esc(vr.report_text(sim).strip()), esc(room_text(maps, sim))))
+                "".join(x for _n, x in figs if x), esc(vr.report_text(sim).strip()),
+                "<h2>The new tests</h2><pre>%s</pre>" % esc(new) if new else "", esc(room_text(maps, sim))))
     with open(os.path.join(base, "charts.html"), "w") as f:
         f.write(page)

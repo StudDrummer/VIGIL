@@ -68,3 +68,20 @@ and everything else works without them. The same manual: 4.9-6 V, at least 200 m
 - LOW_SHARE_V1, an idea made AFTER seeing these 8 falls, so they cannot prove it: "one height report with 10 or more points, 85% or more of
   them below 0.5 m". It fits all 8 falls and none of the 4 movements, but one movement reached 84%. Test it, unchanged, on NEW falls and
   movements before saying anything about it. It alerts nobody. ROOM_MAP_V1 stays as it was fixed.
+
+## The next tests, fixed on 2026-12-28 before any of their data
+
+- CONFIRM_TEST_V1, `test --confirm --water off`: 10 falls by a person, 10 look-alikes and 2 times lying down on purpose, in a fixed mixed
+  order, two spots, 30 s each whether found or not, about 25 minutes. Same height and settings as the pilot. It answers whether the radar's
+  alarm and LOW_SHARE_V1 (unchanged) hold on new falls, and when a still person fades. The pilot's 8 falls are never added to it.
+- ROOM_STATES_V1, `test --room-check --water off`, then `--water on`: the empty bathroom quiet, with the fan, after a flush and with the
+  shower, then 5 ordinary movements. Nobody falls and no dummy is needed. The water runs about 7 minutes.
+- The rules are written above CONFIRM and ROOM_STATES in vigil_radar.py; results are in newtests.txt and on charts.html.
+
+## What others found (read 2026-12-28)
+
+- A still person on the floor is a known weak spot. Trinh et al., 2026 (https://arxiv.org/abs/2601.17710), BGT60TR13C at 2.5 m, 7 people: found in 82%
+  of moments with the maker's method, 92% with theirs, 40% in the worst case. So an alarm must not need the person to stay visible.
+- The R60AFD1 manual gives 200 to 300 cm for the ceiling height, 240 by default. 225 is inside it: keep it, so only the falls are new.
+- This radar makes a new height report only about every 3 s, however often it is asked. Command 83 13 may change that. Not tried: it would
+  also change what LOW_SHARE_V1 sees, so not before CONFIRM_TEST_V1 is done.
