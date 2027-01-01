@@ -1,6 +1,7 @@
 # Ceiling radar: VIGIL for a room without a camera (ROOM_RADAR_V1)
 
 One radar on the ceiling of each room, for homes that do not want a camera. It is an addition to the camera, not a replacement.
+How radars and cameras work together in one home: docs/ONE_BOX.md.
 State on 2027-01-01: the software runs against a pretend sensor. No real LD6004 has been connected. It alerts nobody.
 
 ## What it does and does not do

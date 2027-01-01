@@ -27,6 +27,14 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - Running on the live cloud and both real boxes since 2026-12-26. `walled_off.sh` on home01 says WALLED OFF, GitHub
   two-step is on, a first real invite was sent. Not tried yet: lost-box on a real box. Owner still to do: Tapo password.
 
+## One box: cameras, radars or both (2027-01-01, branch only, simulated only)
+- HOME_BRAIN_V1, WHO_V1, FALLS_V1, LINE_UP_V1, USUAL_V1, BREATH_V1: relay/home/, docs/ONE_BOX.md, tests/test_home_brain.py. Nothing uses it yet and it
+  sends nothing. Owner's vision: people buy cameras, radars or both; the camera's name follows a person into a radar room.
+- Wanted by the owner: research, plan, code and simulation first, nothing bought and nobody filmed. The LD6004 is on hold, not approved.
+- The whole-home simulation found four ways to miss a fall in room_radar.py; fixed there, with tests.
+- Next with real data: the radar's jitter and heights, and the camera's names at doorways (docs/ONE_BOX.md, "Before it can run in a home").
+- Not done: person_baseline.py's rule gave about 17 notices a month about nothing in simulation, usual.py about 2. Changing it needs the owner.
+
 ## Ceiling radar, one per room, for homes that refuse a camera (2027-01-01, no sensor yet)
 - ROOM_RADAR_V1: relay/radar/room_radar.py, docs/CEILING_RADAR.md, tests/test_room_radar.py. New files only; no box, cloud, Jetson or app uses it.
 - Owner's reason: many people asked do not want a camera at home. Sensor proposed: Hi-Link LD6004 (positions of up to 3 people, $19).

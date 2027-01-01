@@ -146,6 +146,8 @@ class Room:
 # ---------------------------------------------------------------- following people
 CONFIRM_HITS, CONFIRM_S = 5, 1.0       # seen 5 times within a second, or it is a reflection
 SMOOTH_S = 0.35
+MOST = 0.3                             # one dot never moves a person further than this share of the way: a single reflection, just as
+                                       # somebody on the floor fades from view, must not stand them up again
 GONE_S = 2.0                           # not seen for this long: left, or sitting too still to be seen
 HOLD_S = 30 * 60                       # how long a still person stays "here, last seen at ..." when they were not at the door
 HOLD_NO_DOOR_S = 60                    # the same when nobody has said where the door is
@@ -156,7 +158,13 @@ class Track:
     def __init__(self, n, who, x, y, h, t):
         self.n, self.who, self.x, self.y, self.h = n, who, x, y, h
         self.born, self.seen, self.hits, self.ok, self.held = t, t, 1, False, False
-        self.start = (x, y)
+        self.start = self.dot = (x, y)                 # start: the middle of the first dots, because one dot can be far off
+        self.trail, self.beside = [(t, x, y)], 0
+
+    def walking(self):
+        """Were they on the move when last seen?"""
+        old = self.trail[0]
+        return math.hypot(self.x - old[1], self.y - old[2]) >= MOVING_MS * max(0.5, self.seen - old[0])
 
 
 class Tracker:
@@ -178,25 +186,32 @@ class Tracker:
                 continue
             reach = min(1.5, 0.6 + 2.0 * (t - k.seen))
             for d in free:
-                away = math.hypot(d[1] - k.x, d[2] - k.y)
+                # from the last dot too: the smoothed place trails half a meter behind somebody who walks briskly
+                away = min(math.hypot(d[1] - k.x, d[2] - k.y), math.hypot(d[1] - k.dot[0], d[2] - k.dot[1]))
                 if away <= reach:
-                    pairs.append((away - (0.3 if d[0] == k.who else 0), id(d), k, d))
+                    pairs.append((away - (0.3 if d[0] == k.who else 0) + 0.5 * abs(d[3] - k.h), id(d), k, d))
         used_k, used_d = set(), set()
         for _, _, k, d in sorted(pairs, key=lambda p: p[:2]):
             if id(k) in used_k or id(d) in used_d:
                 continue
             used_k.add(id(k))
             used_d.add(id(d))
-            a = 1 - math.exp(-max(0.0, t - k.seen) / SMOOTH_S)
+            a = min(MOST, 1 - math.exp(-max(0.0, t - k.seen) / SMOOTH_S))
             k.x, k.y, k.h = k.x + a * (d[1] - k.x), k.y + a * (d[2] - k.y), k.h + a * (d[3] - k.h)
-            k.who, k.seen, k.hits = d[0], t, k.hits + 1
+            k.who, k.seen, k.hits, k.dot = d[0], t, k.hits + 1, d[1:3]
+            if k.hits <= CONFIRM_HITS:
+                k.start = tuple(s + (v - s) / k.hits for s, v in zip(k.start, d[1:3]))
+            k.trail = [p for p in k.trail if t - p[0] <= 1.5] + [(t, k.x, k.y)]
         for d in free:
             if id(d) not in used_d:
                 self.tracks.append(Track(0, d[0], d[1], d[2], d[3], t))
+        for k in self.tracks:
+            if not k.ok and k.seen == t:
+                k.beside += any(o.ok and o.seen == t and math.hypot(o.x - k.x, o.y - k.y) <= 1.5 for o in self.tracks)
         for k in list(self.tracks):
             if not k.ok:
                 if k.hits >= CONFIRM_HITS:
-                    back = self._held_near(k)
+                    back = self._back(k)
                     if back:
                         back.x, back.y, back.h, back.who, back.seen, back.held = k.x, k.y, k.h, k.who, t, False
                         self.tracks.remove(k)
@@ -206,7 +221,8 @@ class Tracker:
                 elif t - k.born > CONFIRM_S:
                     self.tracks.remove(k)
             elif not k.held and t - k.seen > GONE_S:
-                if self.room.zone(k.x, k.y, "door", DOOR_M):
+                # lying in the doorway is not leaving, and neither is sitting still a step away from it
+                if k.h >= LOW_M and (self.room.zone(k.x, k.y, "door") or self.room.zone(k.x, k.y, "door", DOOR_M) and k.walking()):
                     self.tracks.remove(k)
                     events.append(("leave", k))
                 else:
@@ -216,14 +232,26 @@ class Tracker:
                 events.append(("lost", k))
         return events
 
-    def _held_near(self, new):
-        held = [k for k in self.tracks if k.ok and k.held]
-        if not held:
-            return None
-        k = min(held, key=lambda h: math.hypot(h.x - new.x, h.y - new.y))
-        near = math.hypot(k.x - new.x, k.y - new.y) <= 1.0
+    def _back(self, new):
+        """Is this new person one of those already here? Three cases, and where they are and how high decides between them:
+        a person whose dots jump (somebody new right beside them, never seen in the same moment as them); a held person who moves
+        again; and, when the door is known, anyone who appears away from it, because people come in through doors."""
+        def unlike(k):
+            return math.hypot(k.x - new.start[0], k.y - new.start[1]) + abs(k.h - new.h)
         at_door = self.room.zone(new.start[0], new.start[1], "door", DOOR_M)
-        return k if near or (self.room.has_door() and not at_door) else None
+        found, held = [], []
+        for k in self.tracks:
+            away = math.hypot(k.x - new.start[0], k.y - new.start[1])
+            lower = k.h < LOW_M and new.h >= LOW_M + 0.2
+            if k.ok and not k.held and new.beside < 2 and away <= 1.5 and abs(k.h - new.h) <= 0.5:
+                found.append(k)
+            elif k.ok and k.held and not (at_door and lower):      # a helper coming in is not the fallen person getting up
+                held.append(k)
+                if away <= (0.5 if at_door else 1.0):
+                    found.append(k)
+        if not found and self.room.has_door() and not at_door:
+            found = held
+        return min(found, key=unlike) if found else None
 
 
 # ---------------------------------------------------------------- what happened in the room
@@ -232,6 +260,8 @@ WALK_M, WALK_STRAIGHT = 1.5, 0.85      # a walk worth timing: 1.5 m in a fairly 
 LOW_M, UP_M = 0.55, 0.9                # body centre near the floor / upright
 LOW_S, SLOW_LOW_S = 20, 90             # low after being upright a moment ago / low however it happened
 DROP_S = 6
+LOW_SEEN_S = 1.5                       # ... and really seen low for this long
+RISE_S = 1.0                           # half way up counts only after this long: one stray reading as they fade is not getting up
 STILL_S = 30 * 60                      # not moving for this long, away from the bed and the chair
 VISIT_S = 10
 OUT_OF_BED_S = 10
@@ -265,8 +295,9 @@ class Life:
             if alone:
                 self.add("alone", dt)
         for k in people:
-            m = self.mem.setdefault(k.n, {"path": [], "walk": None, "zone": None, "up_at": None, "low_at": None, "told_low": False,
-                                          "still_at": t, "still_xy": (k.x, k.y), "told_still": False, "alone": alone})
+            came_in = bool(self.room.zone(k.start[0], k.start[1], "door", DOOR_M))       # people come through doors upright
+            m = self.mem.setdefault(k.n, {"path": [], "walk": None, "zone": None, "up_at": k.born if came_in else None, "low_at": None, "told_low": False,
+                                          "rise": None, "still_at": t, "still_xy": (k.x, k.y), "told_still": False, "alone": alone})
             self._person(t, dt, k, m, alone)
 
     def _person(self, t, dt, k, m, alone):
@@ -284,9 +315,11 @@ class Life:
         zone = self._visit(t, k, m, alone)
         # a possible fall: low outside the bed. Someone who fades from view while low still counts: that is what a fall looks like.
         in_bed = self.room.zone(k.x, k.y, "bed", 0.2)
+        m["rise"] = None if k.h < LOW_M else k.seen if m["rise"] is None else m["rise"]
+        still_low = k.h < LOW_M or m["low_at"] is not None and k.seen - m["rise"] < RISE_S
         if k.h >= UP_M:
             m["up_at"], m["low_at"], m["told_low"] = t, None, False
-        elif k.h < LOW_M and not in_bed:
+        elif still_low and not in_bed:
             if m["low_at"] is None:
                 m["low_at"] = t
                 m["fast"] = m["up_at"] is not None and t - m["up_at"] <= DROP_S
@@ -296,6 +329,8 @@ class Life:
                           alone=alone, at=zone["name"] if zone else None)
         else:
             m["low_at"] = None
+        if k.held and m["low_at"] is not None and (m["rise"] or k.seen) - m["low_at"] < LOW_SEEN_S:
+            m["low_at"] = None                         # one low reading just before they faded is a wobble, not a fall
         if math.hypot(k.x - m["still_xy"][0], k.y - m["still_xy"][1]) > 0.5:
             m["still_at"], m["still_xy"], m["told_still"] = t, (k.x, k.y), False
         resting = zone and zone["kind"] in ("bed", "chair")
