@@ -27,6 +27,14 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - Running on the live cloud and both real boxes since 2026-12-26. `walled_off.sh` on home01 says WALLED OFF, GitHub
   two-step is on, a first real invite was sent. Not tried yet: lost-box on a real box. Owner still to do: Tapo password.
 
+## Ceiling radar, one per room, for homes that refuse a camera (2027-01-01, no sensor yet)
+- ROOM_RADAR_V1: relay/radar/room_radar.py, docs/CEILING_RADAR.md, tests/test_room_radar.py. New files only; no box, cloud, Jetson or app uses it.
+- Owner's reason: many people asked do not want a camera at home. Sensor proposed: Hi-Link LD6004 (positions of up to 3 people, $19).
+- Works against a pretend sensor only. Next: order the LD6004, then the tests and pass marks in docs/CEILING_RADAR.md, in order.
+- It records and never alerts. The bathroom radar below is unchanged and becomes the comparison for falls.
+- Noticed, not changed: person_baseline.py counts today in its own usual and flags at 1.5 spreads. In a simulation that marks about
+  13 of 100 ordinary days for each number.
+
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
 - SHORT_TEST_V1: `test --quick`, because the owner will not run the shower for 35 minutes. Sensor and wires both arrive 2026-12-27.

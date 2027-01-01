@@ -69,3 +69,6 @@ jetson-backend/scene_refs/
 jetson-backend/camera_moved.json
 jetson-backend/fall_probes/
 jetson-backend/push_url.txt
+
+# ROOM_RADAR_V1: where people were in a real room stays on the machine that recorded it
+relay/radar/results/rooms/
