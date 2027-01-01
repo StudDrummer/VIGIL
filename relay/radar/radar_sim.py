@@ -33,6 +33,10 @@ class Sim:
         self.unplugged = False
         self.echo = False                # TX and RX touching
         self.refuse_settings = False
+        self.save_s = 0.0                # like the real one: a setting written this shortly before a restart is lost
+        self.forgets_switches = False    # the same for the height bands
+        self.forgets = ()                # settings it takes but never saves
+        self._flash, self._wrote = dict(self.saved), {}
         self.heights = (0, 0, 0, 0, 0)   # points, then the share in each half meter
         self.offers = True               # False: firmware without height bands
         self.switches = {(0x83, 0x95): 0, (0x83, 0x94): 0}
@@ -128,6 +132,7 @@ class Sim:
                     self.writes.append(n)
                     if not self.refuse_settings:
                         self.saved[n] = int.from_bytes(d, "big")
+                        self._wrote[n] = time.monotonic()
                     self._send(vr.frame(ctrl, cmd, d))
                 elif (ctrl, cmd) == (0x02, 0x08):
                     self.saved["mode"] = d[0]
@@ -136,6 +141,14 @@ class Sim:
                 elif (ctrl, cmd) == (0x01, 0x02):
                     self._send(vr.frame(ctrl, cmd, d))
                     self.restarts += 1
+                    for n, at in self._wrote.items():
+                        if n in self.forgets or time.monotonic() - at < self.save_s:
+                            self.saved[n] = self._flash[n]
+                        else:
+                            self._flash[n] = self.saved[n]
+                    self._wrote = {}
+                    for q in self.switches if self.forgets_switches else ():
+                        self.switches[q] = 0
                     self.active = dict(self.saved)
                     self.quiet_until = time.monotonic() + self.boot_s
 
@@ -161,8 +174,10 @@ def start(**kw):
     s = Sim(**kw)
     if kw.get("people"):
         vr.START_S = min(vr.START_S, 1.0)                          # a rehearsal need not wait 10 s each time
+        vr.GAP_S, vr.SAVE_S = vr.START_S * 0.15, vr.START_S
         import sys
         main = sys.modules.get("__main__")
         if main is not None and hasattr(main, "START_S"):
             main.START_S = vr.START_S
+            main.GAP_S, main.SAVE_S = vr.GAP_S, vr.SAVE_S
     return s

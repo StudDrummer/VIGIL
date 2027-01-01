@@ -6,6 +6,25 @@ reattach with `tmux attach -t lab`). First get the newest lab scripts:
 
 Why each step exists, with sources: docs/MODEL_RESEARCH.md.
 
+## Weekend of 2027-01-02 and 03: falls and names
+
+Why: the rules fixed since 2026-12-24 (FALL_FOLLOW_V1, SEAT_SLIDE_V1, HEIGHT_KEPT_V1, NIGHT_LOOKS_V1) were only checked on recordings and public
+clips. They were also improved on those, so only new trials say how good they are. Two things need a second person: a fall while
+someone else moves in the room, and telling family members apart. The model stays YOLOv8n (decided 2026-12-25).
+
+Before: `bash ~/VIGIL/jetson-backend/jetson_update.sh` after the pull, so the Jetson runs the rules being tested, then `fall_lab.py --check`.
+
+| When | Command (Jetson) | Who | Time |
+|---|---|---|---|
+| Saturday, daylight | `python3 ~/VIGIL/tests/fall_lab.py --quick` | one person | about 20 min |
+| Saturday, daylight | `python3 ~/VIGIL/tests/identity_lab.py` | the family members it should know | about 20 min |
+| Saturday, dark | `python3 ~/VIGIL/tests/fall_lab.py --quick --night` | one person | about 15 min |
+| Saturday night | `python3 ~/VIGIL/tests/fall_lab.py --soak 480` | nobody | overnight |
+| Sunday, daylight | `python3 ~/VIGIL/tests/fall_lab.py --video --two-people` | two people | about 45 min |
+
+Compare first tries with first tries: day 6 of 9 falls and 7 of 10 ordinary activities on 2026-12-24, night 4 of 7 and 5 of 5. Repeats are
+reported apart. Names: right, wrong and unsure for each person, by day and in the dark; a wrong name matters more than an unsure one.
+
 ## The short lab, for one person alone (QUICK_LAB_V1)
 
 `python3 ~/VIGIL/tests/fall_lab.py --check`, then `python3 ~/VIGIL/tests/fall_lab.py --quick` (daylight, about 20 minutes),

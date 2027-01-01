@@ -47,6 +47,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HEAD, TAIL = b"\x53\x59", b"\x54\x43"
 MAX_DATA = 64
 START_S = float(os.environ.get("VIGIL_RADAR_START_S", "10"))     # it needs 10 s after power-up, a mode change or a restart
+# SLOW_SETTINGS_V1 (2026-12-28, first real C1001, firmware SFD1.JQ-01.00.04): written back to back and restarted at once, it answered
+# every setting and then forgot them. It needs a pause between them and time to save before its restart.
+GAP_S, SAVE_S = START_S * 0.15, START_S
 FALL_MODE = 1
 TICK_S = 0.5
 POLL_S = 0.25                                                     # one question at a time, four a second
@@ -63,6 +66,10 @@ ROTATION_EXTRA = ("fall", "heights", "present", "fall", "heights", "motion", "fa
 # setting -> (control, command, bytes): written only when the radar does not already have the value
 SET = {"height_cm": (0x06, 0x02, 2), "fall_s": (0x83, 0x0C, 4), "sensitivity": (0x83, 0x0D, 1),
        "still_s": (0x83, 0x0A, 4), "empty_s": (0x80, 0x12, 4)}
+# The same radar takes these two but had forgotten them after its restart. Neither decides whether a fall is reported ("still too
+# long" and "nobody here" are separate messages), so for them it is enough that the radar says it has the value now; they are
+# written again at every start. Height, fall time and sensitivity must survive the restart, or it is an error.
+HELD_OK = ("still_s", "empty_s")
 # switched on when the radar offers them; never required: a radar without them still does everything else
 EXTRA_ON = {"heights": ((0x83, 0x15), (0x83, 0x95)), "track": ((0x83, 0x14), (0x83, 0x94))}
 DEFAULTS = {"height_cm": 244, "fall_s": 5, "sensitivity": 3, "still_s": 200, "empty_s": 1}   # DFRobot's fall example, 8 ft ceiling
@@ -185,6 +192,7 @@ class Radar:
         self.last_frame = None                         # monotonic time of the last good frame
         self.heard = {}                                # name -> monotonic time last heard
         self._turn, self._next = 0, 0.0
+        self.want, self.held = {}, []                  # our settings; those it has now but forgets at a restart
         self.extras = {}                               # what it offers beyond fall / no fall
         self.on_tick, self._tick = None, 0.0           # called twice a second while listening
 
@@ -229,12 +237,43 @@ class Radar:
             if before is not None and before != b"\x01":
                 self.ask(c, on, b"\x01", tries=2)
                 new = new or self.ask(qc, q, tries=2) == b"\x01"
-        if new:                                        # DFRobot: settings only count after a restart of the radar
-            self.ask(0x01, 0x02)
-            self.settle()
-        for name, (_on, (qc, q)) in EXTRA_ON.items():
-            self.extras[name] = self.ask(qc, q, tries=2) == b"\x01"
+        if new:
+            self.restart()
+        for name, ((c, on), (qc, q)) in EXTRA_ON.items():
+            now = self.ask(qc, q, tries=2)
+            if new and now is not None and now != b"\x01":      # forgotten at the restart: on until the next one
+                self.ask(c, on, b"\x01", tries=2)
+                now = self.ask(qc, q, tries=2)
+            self.extras[name] = now == b"\x01"
+        if new and self.want:
+            bad = self.hold()
+            if bad:
+                raise RadarError("The radar did not keep these settings: %s. Unplug the box for 10 seconds and try again." % ", ".join(bad))
         return self.extras
+
+    def restart(self):
+        """DFRobot: settings only count after a restart of the radar. First give it time to save them."""
+        self.settle(SAVE_S)
+        self.ask(0x01, 0x02)
+        self.settle()
+
+    def write(self, names):
+        for k in names:
+            ctrl, cmd, size = SET[k]
+            self.ask(ctrl, cmd, int(self.want[k]).to_bytes(size, "big"))
+            self.settle(GAP_S)
+
+    def wrong(self):
+        return [k for k in SET if self.get(k) != self.want[k]]
+
+    def hold(self):
+        """After a restart: writes again what it may forget. Returns the settings that are still not right."""
+        lost = self.wrong()
+        if lost and all(k in HELD_OK for k in lost):
+            self.held = lost
+            self.write(lost)
+            lost = self.wrong()
+        return lost
 
     def ask(self, ctrl, cmd, data=b"\x0f", tries=3, wait=1.0):
         """One question, the data of its answer, or None."""
@@ -271,7 +310,8 @@ class Radar:
 
     def configure(self, want, say=lambda m: None):
         """Fall mode and our settings, checked by reading them back. Writes only what differs."""
-        want = dict(DEFAULTS, **{k: v for k, v in want.items() if v is not None})
+        want = self.want = dict(DEFAULTS, **{k: v for k, v in want.items() if v is not None})
+        bad = []
         for attempt in range(3):
             if self.get("mode") != FALL_MODE:
                 say("switching it to fall detection (%.0f seconds)" % START_S)
@@ -279,16 +319,15 @@ class Radar:
                 self.settle()
                 if self.get("mode") != FALL_MODE:
                     continue
-            wrong = [k for k in SET if self.get(k) != want[k]]
+            wrong = self.wrong()
             if not wrong:
                 return self.settings()
             say("saving its settings: %s" % ", ".join("%s=%s" % (k, want[k]) for k in wrong))
-            for k in wrong:
-                ctrl, cmd, size = SET[k]
-                self.ask(ctrl, cmd, int(want[k]).to_bytes(size, "big"))
-            self.ask(0x01, 0x02)                       # DFRobot: settings only count after a restart of the radar
-            self.settle()
-        bad = [k for k in SET if self.get(k) != want[k]]
+            self.write(wrong)
+            self.restart()
+            bad = self.hold()
+            if not bad and self.get("mode") == FALL_MODE:
+                return self.settings()
         if self.get("mode") != FALL_MODE:
             raise RadarError("The radar will not switch to fall detection. Unplug the box for 10 seconds and try again.")
         if bad:
@@ -429,7 +468,8 @@ MOVES = [
 TEXT = {"empty": "EMPTY ROOM. Everyone leaves and the door stays as it will be in real use.",
         "move": "EVERYDAY MOVEMENT",
         "drop": "DUMMY DROP. Hold the dummy upright beside the mat, let go when it says NOW, then step back.",
-        "mat": "MAT FALL by an adult volunteer. Dry room, thick mat, second person watching. Stay down 15 seconds."}
+        "mat": "MAT FALL by an adult volunteer. Dry room, thick mat, second person watching. Stay down 15 seconds.",
+        "lie": "LYING DOWN ON PURPOSE. Slowly, onto the mat, and lie still until it says DONE. Not a fall, and counted on its own."}
 
 
 # SHORT_TEST_V1, decided 2026-12-25 before any real data: the shower runs about as long as one shower. Everyday movements and
@@ -440,8 +480,51 @@ SHORT = {"empty": {"off": 2, "on": 1}, "moves": 5, "drops": 8, "move_s": 20, "fa
 # the five that look most like a fall come first in the short test: sitting, bending, crouching, kneeling, a dropped towel
 SHORT_MOVES = [1, 3, 4, 5, 6]
 
+# CONFIRM_TEST_V1, fixed on 2026-12-28, after the first 8 falls and before any of these: does what the pilot suggested hold on NEW falls?
+# One dry room, the pilot's height and settings, falls by a person only (nothing here is ever called a dummy). Every trial is recorded for
+# the same 30 s, found or not, so falls and look-alikes get the same chances and it shows how long a still person stays visible.
+# Fall and look-alike take turns in this order; the mat moves once, halfway. Three questions, answered by radar_charts.confirm():
+#   1. the radar's own alarm: falls found of 10, look-alikes that set it off of 10
+#   2. LOW_SHARE_V1, not changed: the same two counts, and the two alarms together
+#   3. after a fall, when do fewer than 10 points remain?
+# Lying down on purpose is reported on its own: on a bathroom floor it may deserve an alert, so it is neither a fall nor a mistake.
+# The pilot's 8 falls suggested the rule, so they are never added to these.
+CONFIRM = {"empty_min": 2, "seconds": 30, "count_s": 3, "leave_s": 20}
+LOOKALIKES = {"sit": "Sit down on a chair, wait 5 seconds, stand up", "bend": "Bend down and pick something up off the floor",
+              "crouch": "Crouch as if reaching into a low cupboard, then stand up",
+              "kneel": "Kneel to tie a shoe, then stand up", "floor": "Sit down on the floor and stay sitting until it says DONE"}
+CONFIRM_ORDER = (("under the radar", ("forward", "sit", "left", "floor", "bend", "right", "lie", "kneel", "forward", "crouch", "left")),
+                 ("one big step to the side of the radar", ("kneel", "right", "bend", "forward", "floor", "lie", "left", "sit", "right", "crouch", "forward")))
+
+# ROOM_STATES_V1, fixed on 2026-12-28 before any bathroom data: what does an EMPTY bathroom look like to this radar when it is quiet, with
+# the fan, after a flush and with the shower? Then five ordinary movements in the same state. Nobody falls and no dummy is needed.
+# The shower's part is its own run (--water on), so the water is on for about 7 minutes.
+ROOM_STATES = {"off": (("quiet: fan off, no water", 150, None, "Fan off, all water off."), ("fan on", 150, None, "Turn the fan on. No water."),
+                       ("toilet flushed", 60, 8, "Fan off. Flush, press Enter at once and leave.")),
+               "on": (("shower on", 150, None, "Turn the shower on, cold or lukewarm (no steam). Fan off."),)}
+ROOM_MOVES = (1, 2, 3, 4, 9)
+ROOM = {"move_s": 20, "count_s": 5, "leave_s": 20}
+
+
+def design_plan(args):
+    plan = []
+    if args.confirm:
+        plan.append({"kind": "empty", "what": "empty room, quiet", "seconds": CONFIRM["empty_min"] * 60})
+        for spot, order in CONFIRM_ORDER:
+            for x in order:
+                kind = x if x == "lie" else "move" if x in LOOKALIKES else "mat"
+                what = {"lie": "lie down slowly on the mat", "move": LOOKALIKES.get(x), "mat": "a person, controlled fall on the mat, %s" % x}[kind]
+                plan.append({"kind": kind, "what": what, "spot": spot, "seconds": CONFIRM["seconds"]})
+    else:
+        for what, secs, leave, do in ROOM_STATES[args.water]:
+            plan.append({"kind": "empty", "what": what, "seconds": secs, "do": do, "leave": leave})
+        plan += [{"kind": "move", "what": MOVES[i], "seconds": ROOM["move_s"]} for i in ROOM_MOVES]
+    return plan
+
 
 def make_plan(args):
+    if design(args):
+        return [dict(p, n=i + 1) for i, p in enumerate(design_plan(args))]
     plan = []
     if args.empty_min > 0:
         plan.append({"kind": "empty", "what": "empty room, water %s" % args.water, "seconds": args.empty_min * 60})
@@ -452,6 +535,10 @@ def make_plan(args):
     return [dict(p, n=i + 1) for i, p in enumerate(plan)]
 
 
+def design(args):
+    return "confirm" if args.confirm else "room" if args.room_check else ""
+
+
 def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40]
 
@@ -460,7 +547,7 @@ def open_session(args):
     """A new folder, or the unfinished one for this same room and water."""
     base = results_dir(args.sim)
     os.makedirs(base, exist_ok=True)
-    tail = "_%s%s_water-%s" % (slug(args.place), "-pilot" if args.pilot else "", args.water)
+    tail = "_%s%s_water-%s" % (slug(args.place), "-pilot" if args.pilot else "-" + design(args) if design(args) else "", args.water)
     if not args.new:
         for d in sorted(glob.glob(os.path.join(base, "*" + tail + "*")), reverse=True):
             try:
@@ -468,7 +555,7 @@ def open_session(args):
                     s = json.load(f)
             except (OSError, ValueError):
                 continue
-            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height or bool(s.get("quick")) != bool(args.quick):
+            if s.get("done") or s["settings_wanted"]["height_cm"] != args.height or bool(s.get("quick")) != bool(args.quick) or s.get("design", "") != design(args):
                 continue
             return d, s, True
     d0 = d = os.path.join(base, time.strftime("%Y-%m-%d_%H%M") + tail)
@@ -476,8 +563,8 @@ def open_session(args):
     while os.path.exists(d):
         d, k = "%s_%d" % (d0, k), k + 1
     os.makedirs(d)
-    s = {"place": args.place + (" (pilot)" if args.pilot else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
-         "quick": bool(args.quick), "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
+    s = {"place": args.place + (" (pilot)" if args.pilot else " (%s)" % {"confirm": "new falls", "room": "empty room"}[design(args)] if design(args) else ""), "water": args.water, "started": stamp(), "simulated": bool(args.sim), "done": False,
+         "quick": bool(args.quick), "design": design(args), "settings_wanted": {"height_cm": args.height, "fall_s": args.fall_s, "sensitivity": args.sensitivity},
          "plan": make_plan(args)}
     save_json(os.path.join(d, "session.json"), s)
     return d, s, False
@@ -558,9 +645,17 @@ def wait_clear(radar, limit):
 
 def one_trial(radar, rec, t, args, first_of_kind):
     say()
-    say("Trial %d of %d   %s" % (t["n"], args.total, TEXT[t["kind"]] if first_of_kind or t["kind"] != "move" else TEXT["move"]))
+    say("Trial %d of %d   %s" % (t["n"], args.total, "FALL onto the thick mat, second person watching." if t.get("spot") and t["kind"] == "mat"
+        else TEXT[t["kind"]] if first_of_kind or t["kind"] != "move" else TEXT["move"]))
     if t["kind"] == "move":
         say("   " + t["what"])
+    if t.get("spot"):
+        say("   Where: %s" % t["spot"])
+        if t["kind"] == "mat":
+            say("   Fall: from kneeling, %s. Lie still until it says DONE." % {"forward": "forward onto your hands"}.get(
+                t["what"].split(", ")[-1], "to your " + t["what"].split(", ")[-1]))
+    if t.get("do"):
+        say("   " + t["do"])
     if t["kind"] == "empty":
         a = ask_person("   Press Enter, then leave. It records for %d minute%s by itself. " % (round(t["seconds"] / 60), "" if round(t["seconds"] / 60) == 1 else "s"))
     else:
@@ -572,12 +667,12 @@ def one_trial(radar, rec, t, args, first_of_kind):
         if radar.quiet_s() > SILENT_S:
             raise RadarError("The radar stopped answering. Check the wires, then run the same command: it carries on from this trial.")
     stuck = radar.state.get("fall") == 1
-    count = args.leave_s if t["kind"] == "empty" else args.count_s
+    count = (args.leave_s if t.get("leave") is None else min(args.leave_s, t["leave"])) if t["kind"] == "empty" else args.count_s
     for i in range(int(count), 0, -1):
         if t["kind"] != "empty" or i % 10 == 0 or i <= 3:
             say("   %d" % i)
         run_for(radar, 1.0)
-    if t["kind"] in ("drop", "mat", "move"):
+    if t["kind"] != "empty":
         say("   NOW")
     before = len(rec.falls)
     t0 = time.monotonic()
@@ -593,10 +688,14 @@ def one_trial(radar, rec, t, args, first_of_kind):
     silent, seen = run_for(radar, t["seconds"], tick, found if args.quick and t["kind"] in ("drop", "mat") else None)
     recorded = time.monotonic() - t0
     rec.trial = None
+    if t.get("spot"):
+        say("   DONE. Get up slowly.")
     hits = [f - t0 for f in rec.falls[before:]]
     out = {"n": t["n"], "kind": t["kind"], "what": t["what"], "at": began, "seconds": t["seconds"], "recorded_s": round(recorded, 1),
            "alarms": len(hits), "first_alarm_s": round(hits[0], 1) if hits else None,
            "person_seen": round(seen, 3), "radar_silent_s": round(silent, 1), "started_during_old_fall": stuck, "ok": True, "note": ""}
+    if t.get("spot"):
+        out["spot"] = t["spot"]
     if silent > max(5.0, 0.1 * t["seconds"]):
         out.update(ok=False, note="radar silent for %.0f s" % silent)
         say("   The radar was silent for part of this one, so it does not count. It will be done again.")
@@ -614,6 +713,8 @@ def one_trial(radar, rec, t, args, first_of_kind):
     if out["ok"]:
         if t["kind"] in ("drop", "mat"):
             say("   Result: %s" % ("DETECTED after %.1f s" % hits[0] if hits else "MISSED"))
+        elif t["kind"] == "lie":
+            say("   Result: %s" % ("the radar called it a fall after %.1f s" % hits[0] if hits else "no alarm"))
         else:
             say("   Result: %s" % ("FALSE ALARM (%d)" % len(hits) if hits else "no false alarm"))
     else:
@@ -622,6 +723,15 @@ def one_trial(radar, rec, t, args, first_of_kind):
 
 
 def cmd_test(args):
+    if design(args):
+        if args.quick or args.pilot or (args.confirm and args.room_check):
+            raise RadarError("--confirm and --room-check are tests of their own. Leave out --quick and --pilot, and use one at a time.")
+        if (args.fall_s, args.sensitivity) != (DEFAULTS["fall_s"], DEFAULTS["sensitivity"]):
+            raise RadarError("This test keeps the pilot's settings, so that nothing but the falls is new. Leave out --fall-s and --sensitivity.")
+        if args.confirm and args.water == "on":
+            raise RadarError("Falls by a person are only for a dry room. Run them with --water off.")
+        args.count_s, args.leave_s = ((CONFIRM if args.confirm else ROOM)[k] for k in ("count_s", "leave_s"))
+        args.mat_falls = 0
     if args.quick:
         args.empty_min, args.moves, args.drops = SHORT["empty"][args.water], SHORT["moves"], SHORT["drops"]
         args.move_s, args.fall_window_s, args.count_s, args.leave_s = (SHORT[k] for k in ("move_s", "fall_window_s", "count_s", "leave_s"))
@@ -640,13 +750,17 @@ def cmd_test(args):
     if again:
         say("Carrying on with %s: %d of %d done." % (os.path.basename(folder), len(done), args.total))
     else:
-        s["settings"], s["box"], s["extras"] = got, box_facts(), extras
+        s["settings"], s["held"], s["box"], s["extras"] = radar.settings() if extras else got, radar.held, box_facts(), extras
         save_json(os.path.join(folder, "session.json"), s)
         say("New test: %s, water %s, radar %d cm above the floor. %d trials." % (args.place, args.water, args.height, args.total))
     if args.sim:
         say("SIMULATED: this is a rehearsal with a pretend sensor. Never use these numbers.")
     say("No alert is sent to anyone during a test.")
-    if args.water == "on":
+    if args.confirm:
+        say("SAFETY: dry room, thick mat, falls from kneeling only, and an adult watching the whole time. Stop if anything hurts.")
+    if args.room_check:
+        say("SAFETY: nobody falls in this one. The box and its plug stay away from the water; dry your hands before you touch anything.")
+    elif args.water == "on":
         say("SAFETY: the mat and the dummy stay on dry floor, outside the shower. Wipe up any water before the next trial.")
     rec = Recorder(radar, folder)
     # a dropped Wi-Fi connection must not kill the trial in progress
@@ -671,6 +785,7 @@ def cmd_test(args):
         write_report(args.sim)
         give_back(results_dir(args.sim))
     say(report_text(args.sim))
+    say(design_text(args.sim))
     if args.pilot and s.get("done"):
         say("\n" + pilot_verdict([t for t in read_lines(trials) if t.get("ok")]))
     return 0
@@ -702,6 +817,23 @@ def wilson(k, n, z=1.96):
     return max(0.0, mid - half), min(1.0, mid + half)
 
 
+BY_PERSON = "a person, controlled fall on the mat"
+
+
+def cmd_relabel(args):
+    """RELABEL_V1: a person did the falls the program calls dummy drops. A person counted as a dummy is a false statement in a
+    report, so this says who fell. The recordings and the results are not touched, and the report says it was corrected."""
+    path = os.path.join(results_dir(args.sim), os.path.basename(args.folder.rstrip("/")), "session.json")
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        raise RadarError("There is no test called %s in %s." % (args.folder, results_dir(args.sim)))
+    s["by_person"] = {"why": args.why, "at": stamp()}
+    save_json(path, s)
+    return cmd_report(args)
+
+
 def sessions(sim):
     out = []
     for d in sorted(glob.glob(os.path.join(results_dir(sim), "20*"))):
@@ -711,6 +843,8 @@ def sessions(sim):
         except (OSError, ValueError):
             continue
         s["folder"], s["trials"] = os.path.basename(d), read_lines(os.path.join(d, "trials.jsonl"))
+        if s.get("by_person"):                         # RELABEL_V1: only the reading changes; trials.jsonl stays as it was recorded
+            s["trials"] = [dict(t, kind="mat", what=BY_PERSON, recorded_as="dummy drop") if t.get("kind") == "drop" else t for t in s["trials"]]
         out.append(s)
     return out
 
@@ -727,7 +861,7 @@ def summarize(sim):
         good = [t for t in ts if t.get("ok")]
         k = lambda kind: [t for t in good if t["kind"] == kind]
         row = {"place": place, "water": water, "height_cm": h, "fall_s": fs, "sensitivity": sens,
-               "sessions": len(ss), "finished": all(s.get("done") for s in ss), "redone": len(ts) - len(good)}
+               "corrected": [s["by_person"]["why"] for s in ss if s.get("by_person")], "sessions": len(ss), "finished": all(s.get("done") for s in ss), "redone": len(ts) - len(good)}
         for kind in ("drop", "mat"):
             hit = [t for t in k(kind) if t["alarms"]]
             row[kind + "s"], row[kind + "s_detected"] = len(k(kind)), len(hit)
@@ -756,10 +890,11 @@ def report_text(sim):
     for r in rows:
         out += ["", "%s, water %s   (radar at %d cm, waits %d s, sensitivity %d)%s" % (
             r["place"], r["water"], r["height_cm"], r["fall_s"], r["sensitivity"], "" if r["finished"] else "   NOT FINISHED")]
-        out.append("  Dummy drops detected     " + share(r["drops_detected"], r["drops"], r["drop_range"]) +
+        if r["drops"] or not r["mats"]:
+            out.append("  Dummy drops detected     " + share(r["drops_detected"], r["drops"], r["drop_range"]) +
                    (", after %.1f s (middle value)" % r["drop_median_s"] if r["drop_median_s"] is not None else ""))
         if r["mats"]:
-            out.append("  Adult mat falls detected " + share(r["mats_detected"], r["mats"], r["mat_range"]) +
+            out.append("  Falls by a person, found " + share(r["mats_detected"], r["mats"], r["mat_range"]) +
                        (", after %.1f s (middle value)" % r["mat_median_s"] if r["mat_median_s"] is not None else ""))
         out.append("  Movements with a false alarm  " + share(r["moves_false"], r["moves"], r["move_range"]))
         out += ["      - " + m for m in r["moves_named"]]
@@ -768,11 +903,22 @@ def report_text(sim):
                 r["empty_alarms"], "" if r["empty_alarms"] == 1 else "s", r["empty_min"], 100 * r["empty_person"]))
         if r["during_old_fall"]:
             out.append("  Still stuck on the last fall when dropped: %d (a new fall cannot show then; counted as missed)" % r["during_old_fall"])
+        out += ["  Corrected: the falls recorded as dummy drops were done by a person. " + w for w in r["corrected"]]
         if r["redone"]:
             out.append("  Done again               %d (each with its reason, in trials.jsonl)" % r["redone"])
-    out += ["", "Range: where the true rate probably lies (95%). With 10 trials it is wide; say so when you quote it.",
-            "A dummy does not breathe or move like a person: call these dummy drops, not falls."]
+    out += ["", "Range: where the true rate probably lies (95%). With 10 trials it is wide; say so when you quote it."]
+    if any(r["drops"] for r in rows):
+        out.append("A dummy does not breathe or move like a person: call these dummy drops, not falls.")
     return "\n".join(out)
+
+
+def design_text(sim):
+    """What the two newest tests say, written by radar_charts beside the report. Empty when neither was done."""
+    try:
+        with open(os.path.join(results_dir(sim), "newtests.txt")) as f:
+            return "\n" + f.read().strip()
+    except OSError:
+        return ""
 
 
 def write_report(sim):
@@ -782,7 +928,7 @@ def write_report(sim):
     with open(os.path.join(base, "report.txt"), "w") as f:
         f.write(report_text(sim).strip() + "\n")
     cols = ["folder", "place", "water", "height_cm", "simulated", "n", "kind", "what", "at", "seconds", "alarms", "first_alarm_s",
-            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note"]
+            "person_seen", "radar_silent_s", "started_during_old_fall", "ok", "note", "recorded_as", "spot"]
     with open(os.path.join(base, "all_trials.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, cols, extrasaction="ignore")
         w.writeheader()
@@ -801,6 +947,7 @@ def cmd_report(args):
     write_report(args.sim)
     give_back(results_dir(args.sim))
     say(report_text(args.sim))
+    say(design_text(args.sim))
     if summarize(args.sim):
         say("\nFiles: %s" % results_dir(args.sim))
     return 0
@@ -864,6 +1011,9 @@ def cmd_check(args):
         got = r.configure({"height_cm": args.height}, lambda m: say("          " + m))
         ok("fall detection, %d cm above the floor, waits %d s, sensitivity %d" % (got["height_cm"], got["fall_s"], got["sensitivity"]))
     extras = r.switch_extras()
+    if r.held:
+        say("  [ -- ]  It forgets %s when it loses power. That is fine: VIGIL sets them again at every start, and falls do not depend on them."
+            % " and ".join({"still_s": "the lying-still time", "empty_s": "the empty-room time"}[k] for k in r.held))
     bad0 = r.parser.bad
     run_for(r, args.seconds)
     bad = r.parser.bad - bad0
@@ -1092,14 +1242,16 @@ def height(v):
 def parser():
     p = argparse.ArgumentParser(description="VIGIL bathroom radar (DFRobot C1001)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    c = {n: sub.add_parser(n) for n in ("check", "watch", "test", "report", "live")}
+    c = {n: sub.add_parser(n) for n in ("check", "watch", "test", "report", "relabel", "live")}
     for n, x in c.items():
         x.add_argument("--sim", action="store_true", help="rehearse with a pretend sensor")
         x.add_argument("--port", help=argparse.SUPPRESS)
-        if n != "report":
+        if n not in ("report", "relabel"):
             x.add_argument("--height", type=height, required=n == "test", help="floor to radar, in cm")
     c["check"].add_argument("--loopback", action="store_true", help="test the Pi's own pins with one wire, no radar")
     c["check"].add_argument("--seconds", type=int, default=10, help=argparse.SUPPRESS)
+    c["relabel"].add_argument("--folder", required=True, help="the test's folder name")
+    c["relabel"].add_argument("--why", required=True, help="who fell, and why it was recorded as a dummy")
     t = c["test"]
     t.add_argument("--place", required=True, help="which room, for example upstairs-bath")
     t.add_argument("--water", required=True, choices=("off", "on"), help="is the shower running?")
@@ -1109,6 +1261,8 @@ def parser():
     t.add_argument("--mat-falls", type=int, default=0, help="controlled falls by an adult volunteer, dry room only")
     t.add_argument("--pilot", action="store_true", help="the short first test in a dry room: 4 movements, 4 dummy drops, 4 adult mat falls")
     t.add_argument("--quick", action="store_true", help="the short version: about 10 minutes a room, the shower on for about 9")
+    t.add_argument("--confirm", action="store_true", help="new falls by a person against look-alikes, in a dry room: about 25 minutes")
+    t.add_argument("--room-check", action="store_true", help="an empty bathroom: quiet, fan, flush, shower. No falls")
     t.add_argument("--new", action="store_true", help="start again instead of carrying on")
     t.add_argument("--move-s", type=float, default=30, help=argparse.SUPPRESS)
     t.add_argument("--fall-window-s", type=float, default=45, help=argparse.SUPPRESS)
@@ -1127,12 +1281,12 @@ def main(argv=None):
     args = parser().parse_args(argv)
     sim = None
     try:
-        if args.sim and args.cmd not in ("report", "live"):
+        if args.sim and args.cmd not in ("report", "relabel", "live"):
             sys.path.insert(0, HERE)
             import radar_sim
             sim = radar_sim.start(people=True)
             args.port = sim.path
-        return {"check": cmd_check, "watch": cmd_watch, "test": cmd_test, "report": cmd_report, "live": cmd_live}[args.cmd](args)
+        return {"check": cmd_check, "watch": cmd_watch, "test": cmd_test, "report": cmd_report, "relabel": cmd_relabel, "live": cmd_live}[args.cmd](args)
     except RadarError as e:
         say("  [FIX ]  %s" % e)
         return 1

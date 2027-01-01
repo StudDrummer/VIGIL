@@ -18,7 +18,7 @@ card may be worth much. That is the rule every line below serves.
 
 Not on the box: any account or password, any other home's keys, any video, any health history, the admin login.
 
-## 2. Wall the boxes off in Tailscale (once, about 5 minutes)
+## 2. Wall the boxes off in Tailscale (done 2026-12-26 for home01 and home02; every new box needs step 2)
 
 A box that joined Tailscale as you counts as one of your own computers. A tag takes your name off it.
 
@@ -40,10 +40,10 @@ A box that joined Tailscale as you counts as one of your own computers. A tag ta
 
    Your computers can still reach everything, boxes included. A box is not a member, so no rule lets it start a
    connection to anything.
-2. Open https://login.tailscale.com/admin/machines. For each `vigil-relay-...`: the three dots, **Edit ACL tags**,
+2. Open https://login.tailscale.com/admin/machines. For each box (`vigil-home01`, or `vigil-relay-home03` on newer ones): the three dots, **Edit ACL tags**,
    `tag:vigil-box`, Save. **Only the boxes.** Never tag the Mac, the Jetson or the cloud server: the cloud talks to
    the Jetson as you, and tagging either one would cut the home camera off.
-3. Check it from a box: `bash ~/VIGIL/relay/walled_off.sh` must say **WALLED OFF**. Then open the home camera in the app.
+3. Check it from a box: `bash /opt/vigil-src/relay/walled_off.sh` must say **WALLED OFF**. Then open the home camera in the app.
 4. Settings, Keys: revoke any reusable auth key. For a new box make one that is single use, with the tag `vigil-box`.
 
 ## 3. A box is stolen or missing
@@ -71,7 +71,7 @@ The same box with a new memory card is not lost: `python3 vigilctl.py reset-box 
 
 ## 5. The box on someone else's Wi-Fi
 
-`sudo bash ~/VIGIL/relay/lock_ssh.sh` turns off signing in with a password over the network. Do it before a box
+`sudo bash /opt/vigil-src/relay/lock_ssh.sh` turns off signing in with a password over the network. Do it before a box
 goes to a care home. `preflight.sh` warns if it is not done, and if the box is not tagged.
 
 ## 6. What is still open, honestly

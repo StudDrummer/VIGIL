@@ -491,7 +491,7 @@ def cmd_lost_box(a):
         print("New settings for %s's box: %s" % (x["id"], rp))
     print("New setup code for %s: %s   (print a new card: python3 vigilctl.py card %s)" % (c["id"], c["setup_code"], c["id"]))
     print("\nStill to do by hand, because these were on the card too:")
-    print("  1. Tailscale: login.tailscale.com, Machines, remove vigil-relay-%s." % c["id"])
+    print("  1. Tailscale: login.tailscale.com, Machines, remove vigil-relay-%s (home01 and home02 are called vigil-%s)." % (c["id"], c["id"]))
     print("  2. The home's Wi-Fi: the family changes its password.")
     print("  3. The camera%s: Tapo app, camera, Settings, Advanced settings, Camera account: a new password" % ("s" if also else ""))
     print("     (for %s, the new setup code above, capitals, no dash)." % c["id"])

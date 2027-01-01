@@ -221,8 +221,11 @@ def test_problem_reports_and_fleet_digest():
     box's state; once a day the admins get one email about every camera, problems first."""
     with gw.app.app_context():
         gw.db().execute("UPDATE users SET is_admin=1 WHERE email=?", ("mom@example.com",)); gw.db().commit()
+    before = len(MAIL)
     tok = C.post("/auth/login", json={"email": "mom@example.com", "password": "good password"}).json["token"]
     H = {"X-VIGIL-Key": tok}
+    # ADMIN_LOGIN_V1: signing in as an admin sends its own email a moment later; let it land before counting the next one
+    assert wait_mail(before + 1) and "admin account was just signed in" in MAIL[-1][1].replace("\r\n ", " ") and MAIL[-1][0] == "mom@example.com"
     n = len(MAIL)
     r = C.post("/feedback", json={"text": "setup screen froze", "site_id": "home01", "app_version": "1.0 (14)",
                                   "errors": ["TypeError: x"]}, headers=H)
