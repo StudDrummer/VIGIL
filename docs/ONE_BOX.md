@@ -1,7 +1,7 @@
 # One box: cameras, radars or both (HOME_BRAIN_V1)
 
 One relay box per home. People choose cameras, ceiling radars, or a mix; the same code runs in all three cases.
-State on 2027-01-01: everything here ran in **simulation only**. No radar that gives positions has been connected, and the camera does not
+State on 2027-01-01: everything here ran in **simulation only**, except that usual.py was also tried on public recordings of 28 real homes. No radar that gives positions has been connected, and the camera does not
 talk to this code yet. It sends nothing to anyone. Nothing in the app, the cloud, the Jetson or the boxes uses it.
 
 ## What each choice gives
@@ -26,6 +26,7 @@ talk to this code yet. It sends nothing to anyone. Nothing in the app, the cloud
 | breath.py | BREATH_V1 | breaths a minute from a raw radar signal, or the reason why not |
 | brain.py | HOME_BRAIN_V1 | joins them: `python3 relay/home/brain.py demo`, and `check home.json` |
 | sim_*.py | SIM_* | the simulated studies below; each runs by itself |
+| real_homes.py | REAL_HOMES_V1 | usual.py on public recordings of real homes |
 
 All of it is Python's standard library, because it runs on the box.
 
@@ -38,7 +39,7 @@ All of it is Python's standard library, because it runs on the box.
 5. Walking pace is never used to decide who somebody is: a person who slows down must not turn into their partner.
 6. A new or moved sensor starts its own usual, so it does not look like a change in somebody's health.
 
-## Results (SIMULATED, homes the code had not seen while it was written)
+## Results (SIMULATED unless it says real; homes the code had not seen while it was written)
 
 Names, share of the time in rooms without a camera (sim_who.py, 8 homes of 5 days each):
 
@@ -75,9 +76,18 @@ Ways to join two sensors for falls (sim_falls.py; starts from VIGIL's own staged
 More found also means more false alerts. One a week, the agreed target, is met only by asking both to agree, which
 misses most falls; the sensors have to get better first. Neither the 20 nor how often people get up was measured.
 
-Own usual (sim_usual.py, 7 numbers a day): about 1.7 notices a month about nothing, against about 17 with the rule in person_baseline.py
-on the same pretend people. Found within two weeks: pace 0.15 m/s slower 96%, 0.10 slower 62%, 0.05 slower 22%; four more toilet visits a day 93%.
-Replacing the camera by one that reads 15% lower caused no extra notices.
+Own usual, on **real recorded homes** (real_homes.py; CASAS, Washington State University, CC BY 4.0): 28 older people living alone, motion sensors
+and hand-made activity labels, five numbers a day. Limits were set on 14 homes and then tried once on the other 14 (1,515 days):
+- 1.2 notices a month, against 8.9 with the rule in person_baseline.py on the same days. Nobody wrote down who was ill, so some may be right.
+- A change added to those real days was noticed within two weeks: pace 0.15 m/s slower 73%, 0.10 slower 64%; four more toilet visits a day 67%, two
+  more 34%; 1.5 h less in bed 47%; three more times up at night 64%. The same weeks without the change had a notice 5 to 16% of the time.
+- A trip of eleven days in another home (milan) was first taken for a change in health, and so were the weeks after it. Such days are now called
+  "mostly not seen at home" and not compared (AWAY_V1).
+The sensors were not VIGIL's, so this tests the comparing, not the measuring. One of the 14 homes (hh124) has almost no data.
+
+The same rule on pretend people (sim_usual.py, 7 numbers): 2.9 notices a month against 17; pace 0.10 slower 87%, four more toilet visits 98%. Real days
+vary more than the pretend ones, so the real numbers are the ones to believe. Replacing the camera by one that reads 15% lower: pace notices in 20%
+of homes instead of 17%.
 
 Lining up (sim_line_up.py): after 5 minutes of one person walking about, 12 of 12 rooms, middle error 0.13 m. It refuses after 2 minutes, and when
 the person only walked along one line. Breathing (sim_breath.py): 93 to 99 of 100 clear windows answered, all within 2 breaths; with a very weak echo it

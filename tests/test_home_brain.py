@@ -401,6 +401,25 @@ def test_one_camera_track_has_one_vote():
     assert abs(w.chances("a")["Ana"] - before) < 0.01, (before, w.chances("a"))
 
 
+def test_a_trip_is_not_a_change_in_health():
+    """Found in a real recorded home: eleven empty days were "different", and so were the ordinary weeks afterwards."""
+    rnd = random.Random(5)
+
+    def day(out=False):
+        part = {"covered": 1.0, "present_h": rnd.uniform(0, 2) if out else rnd.uniform(20, 24), "toilet_visits": 0 if out else rnd.choice([6, 7, 7, 8]),
+                "active_min": 0 if out else rnd.gauss(300, 20), "bed_h": None if out else rnd.gauss(8, 0.3)}
+        return {"sources": {"home": part}}
+    days = [day() for _ in range(20)] + [day(out=True) for _ in range(11)] + [day() for _ in range(25)]
+    for d in range(20, len(days)):
+        states = {x["key"]: x["state"] for x in U.compare(days[:d + 1])}
+        assert (states.get("home") == "away") == (d < 31), (d, states)
+        assert not {"change", "unusual"} & set(states.values()), (d, states)
+    fewer = days[:20] + [{"sources": {"bedroom": dict(day()["sources"]["home"], present_h=9)}}]
+    assert "home" not in {x["key"] for x in U.compare(fewer)}, "another set of sensors is not a trip"
+    more = days + [{"sources": {"home": dict(day()["sources"]["home"], toilet_visits=12)}} for _ in range(7)]
+    assert {x["key"]: x["state"] for x in U.compare(more)}["toilet_visits"] == "change", "a real change is still seen after the trip"
+
+
 def test_naming_breaks_and_the_fall_still_goes_out():
     b, stand = bath_brain()
     b.who.born = b.who.tick = lambda *a, **k: 1 / 0

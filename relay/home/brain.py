@@ -552,7 +552,7 @@ class Brain:
                 for key, kind in (("bed_h", "bed"), ("night_bed_exits", "bed"), ("toilet_visits", "toilet")):
                     if kind not in kinds:
                         n[key] = None                  # a room without a bed says nothing about sleep
-                sources[src] = dict(n, named=round(1 - unnamed / total, 3) if total else 1.0)
+                sources[src] = dict(n, present_h=round(mine["present"] / 3600, 2), named=round(1 - unnamed / total, 3) if total else 1.0)
             out.append({"day": day, "sources": sources})
         return out
 
