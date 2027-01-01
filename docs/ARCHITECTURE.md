@@ -19,6 +19,7 @@ or on the VIGIL Cloud server with a small relay box next to the camera.
 | `jetson-backend/Server.py` | same | REST API and SQLite database for one camera; sends alerts |
 | `jetson-backend/vigil_face_service.py` | same, own virtualenv | Facial cues |
 | `jetson-backend/Night_anamaly.py`, `person_baseline.py`, `person_patterns.py` | same | Nightly baselines, routine and anomaly jobs |
+| `jetson-backend/own_usual.py` | same | The comparing: is a day or a week different from your own usual (docs/OWN_USUAL.md) |
 | `relay/vigil_relay.py`, `relay/wifi_setup.py` | relay box | Finds the camera, forwards its video encrypted, handles Wi-Fi setup |
 | `cloud/gateway/gateway.py` | cloud | Accounts, which cameras each person may see, push and email alerts, proxy to each camera's API |
 | `cloud/vigilctl.py` | cloud | Adds, removes and tunes cameras; writes the Docker and MediaMTX configuration |

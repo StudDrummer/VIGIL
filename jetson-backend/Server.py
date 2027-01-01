@@ -23,6 +23,7 @@ from flask import Flask, request, jsonify, Response
 import sqlite3, os, math, shutil
 from datetime import datetime, timedelta
 from functools import wraps
+import own_usual
 import threading
 import hmac
 import time
@@ -398,6 +399,40 @@ def _rebuild_daily(conn, date_str):
         absent_min if absent_min > 0 else None, activity_pct, longest_min,
     ))
 
+# OWN_USUAL_V1: what the camera saw of everyone at home is compared by own_usual.py (a whole week, or one day far outside usual).
+# (smallest spread to believe, smallest one-day difference that matters). Active minutes were tried on real homes
+# (docs/OWN_USUAL.md); the other two are first guesses. The Apple Watch numbers keep their own rule below.
+HOME_USUAL = {"active_minutes": (8, 30), "activity_level_pct": (3, 10), "longest_stillness_min": (10, 30)}
+HOME_QUIET_DAYS = 14        # the same lasting change is not told again within this many days
+
+
+def _check_home_usual(conn, day, col, label, unit, worse_high):
+    last = datetime.strptime(day, "%Y-%m-%d")
+    dates = [(last - timedelta(days=n)).strftime("%Y-%m-%d") for n in range(own_usual.HISTORY, -1, -1)]
+    seen = dict(conn.execute("SELECT date, %s FROM daily_summary WHERE date BETWEEN ? AND ?" % col, (dates[0], day)).fetchall())
+    found = own_usual.judge([seen.get(d) for d in dates], *HOME_USUAL[col])
+    if not found or (found["off"] > 0) != worse_high:
+        return
+    week = found["kind"] == "change"
+    since = (last - timedelta(days=HOME_QUIET_DAYS if week else 0)).strftime("%Y-%m-%d")
+    if conn.execute("SELECT id FROM alerts WHERE alert_type='health_signal' AND json_extract(payload,'$.metric')=? "
+                    "AND json_extract(payload,'$.day')>=? AND COALESCE(json_extract(payload,'$.kind'),'unusual')=?",
+                    (label, since, found["kind"])).fetchone():
+        return
+    direction = "elevated" if worse_high else "low"
+    told = "%s %s (%s%.0f %s, usually %.0f)" % ("has been" if week else "was", direction + (" for a week" if week else " yesterday"),
+                                                "about " if week else "", found["value"], unit, found["usual"])
+    msg = "Everyone at home: %s %s" % (label, told)
+    # no "baseline" key: the app would add "from the 14 days before", which is not how this was compared. It shows the message instead.
+    conn.execute("INSERT INTO alerts (alert_type,detected_at,payload) VALUES ('health_signal',?,?)", (
+        datetime.now().isoformat(),
+        json.dumps({"metric": label, "day": day, "value": round(found["value"], 2), "unit": unit, "usual": round(found["usual"], 2),
+                    "z_score": round(found["off"], 2), "kind": found["kind"], "direction": direction, "message": msg,
+                    "who": "Everyone at home"})))
+    print("Anomaly alert: " + msg)
+    send_sms("VIGIL: Activity at home (%s) %s. Consider checking in." % (label.lower(), told))
+
+
 def _check_anomalies(conn, date_str):
     # SIGNALS_V2: callers pass today; judge YESTERDAY, a finished day, once.
     try:
@@ -423,6 +458,9 @@ def _check_anomalies(conn, date_str):
     if len(hist) < 3: return
     owner = _watch_owner_name(conn)
     for col, (label, unit, worse_high) in cols.items():
+        if col in HOME_USUAL:
+            _check_home_usual(conn, date_str, col, label, unit, worse_high)
+            continue
         if col in WATCH_COLS and not owner:
             continue            # nobody has said whose watch it is: do not guess
         tv = today[col]
