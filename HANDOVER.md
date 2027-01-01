@@ -34,6 +34,7 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - The whole-home simulation found four ways to miss a fall in room_radar.py; fixed there, with tests.
 - Next with real data: the radar's jitter and heights, and the camera's names at doorways (docs/ONE_BOX.md, "Before it can run in a home").
 - REAL_HOMES_V1: on recordings of 14 real homes not used for tuning, person_baseline.py's rule gave 8.9 notices a month and usual.py 1.2.
+  Given whole days; live it judges part of one. Families are texted by another rule, _check_anomalies: 2.6 a month on active minutes alone.
   The camera still uses the old rule. Changing it needs the owner.
 
 ## Ceiling radar, one per room, for homes that refuse a camera (2027-01-01, no sensor yet)

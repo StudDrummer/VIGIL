@@ -78,7 +78,9 @@ misses most falls; the sensors have to get better first. Neither the 20 nor how 
 
 Own usual, on **real recorded homes** (real_homes.py; CASAS, Washington State University, CC BY 4.0): 28 older people living alone, motion sensors
 and hand-made activity labels, five numbers a day. Limits were set on 14 homes and then tried once on the other 14 (1,515 days):
-- 1.2 notices a month, against 8.9 with the rule in person_baseline.py on the same days. Nobody wrote down who was ill, so some may be right.
+- 1.2 notices a month, against 8.9 with the rule in person_baseline.py on the same days. That rule was given whole days here;
+  live it judges only part of one, and the texts families get come from another rule (_check_anomalies in Server.py), which gave 2.6 a
+  month on active minutes alone. Nobody wrote down who was ill, so some may be right.
 - A change added to those real days was noticed within two weeks: pace 0.15 m/s slower 73%, 0.10 slower 64%; four more toilet visits a day 67%, two
   more 34%; 1.5 h less in bed 47%; three more times up at night 64%. The same weeks without the change had a notice 5 to 16% of the time.
 - A trip of eleven days in another home (milan) was first taken for a change in health, and so were the weeks after it. Such days are now called
