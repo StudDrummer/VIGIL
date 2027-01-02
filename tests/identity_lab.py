@@ -13,9 +13,14 @@ is really there. At the end it prints, per person:
   unsure  "Identifying..." or no name   first   seconds until their name first appeared
 
 and packs the results and the camera log into ~/vigil_identity_lab.tar.gz.
+
+    python3 ~/VIGIL/tests/identity_lab.py --doors      (DOOR_WALKS_V1) 20 walks out through a door, two people taking
+                                                       turns: is the name right at the moment they leave the picture?
+Stop with Ctrl-C at any time; the same command carries on. Results go into ~/vigil_door_walks.tar.gz.
 """
 import json
 import os
+import random
 import sqlite3
 import sys
 import tarfile
@@ -111,9 +116,101 @@ def preflight():
     return ok
 
 
+# DOOR_WALKS_V1: a radar in the next room can only keep the name the camera had when somebody went through the door, so that
+# moment is scored by itself. Fixed on 2027-01-01, before any walk: 20 walks, right on at least 14 and wrong on at most 1.
+WALKS, WALKS_RIGHT, WALKS_WRONG = 20, 14, 1
+WALK_S, GONE_S = 60, 3      # longest walk; out of the picture for this long means they left
+
+
+def walk_order(who):
+    """Who walks when: everybody equally often, mixed, and the same after a pause."""
+    order = [who[i % len(who)] for i in range(WALKS)]
+    random.Random(20).shuffle(order)
+    return order
+
+
+def door_result(log, person):
+    """log: [(seconds, names shown, people without a name)]. The last moment somebody was in the picture decides."""
+    seen = [x for x in log if x[1] or x[2]]
+    if not seen:
+        return "not seen"
+    _t, shown, unsure = seen[-1]
+    if any(n not in (person, "?") for n in shown):
+        return "wrong"
+    return "right" if person in shown and not unsure else "unsure"
+
+
+def door_walk(idmap):
+    log, t0, last = [], time.time(), None
+    while time.time() - t0 < WALK_S and (last is None or time.time() - last < GONE_S):
+        s = sample(idmap)
+        if s is not None:
+            log.append((round(time.time() - t0, 1), s[0], s[1]))
+            if s[0] or s[1]:
+                last = time.time()
+        time.sleep(0.25)
+    return log, last is not None and time.time() - last >= GONE_S
+
+
+def doors():
+    print(__doc__)
+    idmap = names()
+    print("People VIGIL knows: %s" % (", ".join(sorted(set(idmap.values()))) or "nobody yet"))
+    js, out = os.path.join(BASE, "door_walks.json"), os.path.expanduser("~/vigil_door_walks.tar.gz")
+    res = {"people": [], "walks": []}
+    if os.path.exists(js):
+        old = json.load(open(js))
+        if len(old["walks"]) < WALKS and input("Continue from walk %d? (Y/n) " % (len(old["walks"]) + 1)).lower() != "n":
+            res = old
+        else:                                                   # an older run is never replaced
+            os.replace(js, "%s_%s.json" % (js[:-5], time.strftime("%m%d_%H%M%S")))
+    while not res["people"]:
+        who = list(dict.fromkeys(ask_who(idmap)))
+        if len(who) >= 2:
+            res["people"] = who
+        else:
+            print("  This needs two people, so that a wrong name is possible.")
+    print("\nThe person who walks starts OUT of the camera's view. Everybody else stays out of view the whole time.")
+    try:
+        for i, person in enumerate(walk_order(res["people"]), 1):
+            while i > len(res["walks"]):
+                input("\n[%d/%d] %s: walk in, cross the room, and leave through the door. Press Enter, then go..." % (i, WALKS, person))
+                log, left = door_walk(idmap)
+                if not log:
+                    print("    The camera is not analysing. Run this with --check. Nothing was counted.")
+                    continue
+                if not left and door_result(log, person) != "not seen":
+                    print("    Somebody is still in the picture after %d s, so this one does not count. Again, please." % WALK_S)
+                    continue
+                said = door_result(log, person)
+                if input("    Done. Did only %s walk, and leave through the door? (Y/n) " % person).lower().startswith("n"):
+                    res.setdefault("again", []).append({"who": person, "said": said, "log": log})
+                    print("    Kept apart. Again, please.")
+                else:
+                    res["walks"].append({"who": person, "said": said, "log": log})
+                    print("    %s" % {"right": "RIGHT", "wrong": "WRONG name", "unsure": "no name", "not seen": "never seen"}[said])
+                with open(js + ".new", "w") as f:
+                    json.dump(res, f, indent=1)
+                os.replace(js + ".new", js)
+    except KeyboardInterrupt:
+        print("\nStopped. The same command carries on from here.")
+    said = [w["said"] for w in res["walks"]]
+    print("\n%d walks: right %d, wrong %d, no name %d, never seen %d" % (
+        len(said), said.count("right"), said.count("wrong"), said.count("unsure"), said.count("not seen")))
+    if len(said) == WALKS:
+        good = said.count("right") >= WALKS_RIGHT and said.count("wrong") <= WALKS_WRONG
+        print("%s: the mark is right on at least %d and wrong on at most %d." % ("PASSED" if good else "NOT PASSED", WALKS_RIGHT, WALKS_WRONG))
+    if os.path.exists(js):
+        with tarfile.open(out, "w:gz") as tz:
+            tz.add(js, arcname="door_walks.json")
+        print("Packed: %s  (send this file)" % out)
+
+
 def main():
     if "--check" in sys.argv:
         sys.exit(0 if preflight() else 1)
+    if "--doors" in sys.argv:
+        return doors()
     print(__doc__)
     idmap = names()
     print("People VIGIL knows: %s" % (", ".join(sorted(set(idmap.values()))) or "nobody yet"))

@@ -7,7 +7,8 @@ so the next session (person or agent) can start from here instead of from memory
 Ready for a two-week run at home, then 1 or 2 homes of people the owner knows in February (docs/PILOT.md). The run starts only
 when the MIT THINK application is in (due December 31) and the bathroom sensor works. Target: one false alert a week or fewer.
 
-Live now: cloud, home01 and home02 on 34f1756 (confirmed with `vigilctl.py boxes`), app build 32 uploaded to TestFlight, the
+Live: cloud, home01 and home02 were on 34f1756 (confirmed with `vigilctl.py boxes`); e547e84 went to stable on 2027-01-01 at 4:06 PM
+(OWN_USUAL_V1 below, not yet confirmed on the boxes), app build 32 uploaded to TestFlight, the
 new website. The boxes are tagged and walled off in Tailscale (docs/SECURITY.md part 2; the policy carries its own tests).
 
 ## The camera compares people with their own usual in a new way (OWN_USUAL_V1, 2027-01-01, owner: "ship it")
@@ -33,6 +34,23 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
   pretend cameras had the same card code.
 - Running on the live cloud and both real boxes since 2026-12-26. `walled_off.sh` on home01 says WALLED OFF, GitHub
   two-step is on, a first real invite was sent. Not tried yet: lost-box on a real box. Owner still to do: Tapo password.
+
+## One box: cameras, radars or both (2027-01-01, branch only, simulated only)
+- HOME_BRAIN_V1, WHO_V1, FALLS_V1, LINE_UP_V1, USUAL_V1, BREATH_V1: relay/home/, docs/ONE_BOX.md, tests/test_home_brain.py. Nothing uses it yet and it
+  sends nothing. Owner's vision: people buy cameras, radars or both; the camera's name follows a person into a radar room.
+- Wanted by the owner: research, plan, code and simulation first, nothing bought and nobody filmed. The LD6004 is on hold, not approved.
+- The whole-home simulation found four ways to miss a fall in room_radar.py; fixed there, with tests.
+- DOOR_WALKS_V1: `identity_lab.py --doors`, 20 walks out through a door, mark fixed before any data. Not run yet; order of the labs: docs/LABS.md.
+- Next with real data: the radar's jitter and heights, and the camera's names at doorways (docs/ONE_BOX.md, "Before it can run in a home").
+- REAL_HOMES_V1: on recordings of 14 real homes not used for tuning, person_baseline.py's rule gave 8.9 notices a month and usual.py 1.2.
+  Given whole days; live it judges part of one. Families are texted by another rule, _check_anomalies: 2.6 a month on active minutes alone.
+  Since then the camera got its own new rule (OWN_USUAL_V1 above).
+
+## Ceiling radar, one per room, for homes that refuse a camera (2027-01-01, no sensor yet)
+- ROOM_RADAR_V1: relay/radar/room_radar.py, docs/CEILING_RADAR.md, tests/test_room_radar.py. New files only; no box, cloud, Jetson or app uses it.
+- Owner's reason: many people asked do not want a camera at home. Sensor proposed: Hi-Link LD6004 (positions of up to 3 people, $19).
+- Works against a pretend sensor only. Next: order the LD6004, then the tests and pass marks in docs/CEILING_RADAR.md, in order.
+- It records and never alerts. The bathroom radar below is unchanged and becomes the comparison for falls.
 
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.

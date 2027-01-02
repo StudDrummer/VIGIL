@@ -16,11 +16,16 @@ Before: `bash ~/VIGIL/jetson-backend/jetson_update.sh` after the pull, so the Je
 
 | When | Command (Jetson) | Who | Time |
 |---|---|---|---|
-| Saturday, daylight | `python3 ~/VIGIL/tests/fall_lab.py --quick` | one person | about 20 min |
-| Saturday, daylight | `python3 ~/VIGIL/tests/identity_lab.py` | the family members it should know | about 20 min |
+| Saturday, daylight, first | `python3 ~/VIGIL/tests/identity_lab.py` | the family members it should know | about 20 min |
+| Saturday, daylight | `python3 ~/VIGIL/tests/identity_lab.py --doors` | the same two people | about 15 min |
+| Saturday, daylight, last | `python3 ~/VIGIL/tests/fall_lab.py --quick` | one person | about 20 min |
 | Saturday, dark | `python3 ~/VIGIL/tests/fall_lab.py --quick --night` | one person | about 15 min |
 | Saturday night | `python3 ~/VIGIL/tests/fall_lab.py --soak 480` | nobody | overnight |
 | Sunday, daylight | `python3 ~/VIGIL/tests/fall_lab.py --video --two-people` | two people | about 45 min |
+
+Names come before falls: `--quick` compares models by itself when it is done, for up to two hours, and that would slow the camera down while
+names are being tested. DOOR_WALKS_V1 (`--doors`): 20 walks out through a door, scored at the moment the person leaves the picture. Mark, fixed
+before any walk: right on at least 14, wrong on at most 1 (docs/ONE_BOX.md needs this number).
 
 Compare first tries with first tries: day 6 of 9 falls and 7 of 10 ordinary activities on 2026-12-24, night 4 of 7 and 5 of 5. Repeats are
 reported apart. Names: right, wrong and unsure for each person, by day and in the dark; a wrong name matters more than an unsure one.
