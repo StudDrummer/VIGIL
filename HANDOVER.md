@@ -10,6 +10,13 @@ when the MIT THINK application is in (due December 31) and the bathroom sensor w
 Live now: cloud, home01 and home02 on 34f1756 (confirmed with `vigilctl.py boxes`), app build 32 uploaded to TestFlight, the
 new website. The boxes are tagged and walled off in Tailscale (docs/SECURITY.md part 2; the policy carries its own tests).
 
+## The camera compares people with their own usual in a new way (OWN_USUAL_V1, 2027-01-01, owner: "ship it")
+What changed, the numbers on real homes and what was not tested: docs/OWN_USUAL.md. It goes to stable on its own, without the ten older
+changes on main (radar tests, notes), which still wait for their own "ship it". The home Jetson gets it with jetson_update.sh.
+- Noticed, not changed: a row of person_baseline.py in person_alerts makes the app open its "New person detected" sheet about somebody who
+  already has a name (fetchPersonAlerts in App.tsx takes every alert_type). Night_anamaly.py and the Apple Watch half of _check_anomalies keep
+  their 1.5 to 1.8 standard deviations, and /insights its own 1.5 and 2.0.
+
 ## A stolen box is worth nothing (shipped to stable 2026-12-26 as 34f1756; app build 32)
 Owner's request: someone holding a box must not be able to break into VIGIL. The rules and what is left: docs/SECURITY.md.
 - SINGLE_USE_CODE_V1: the card's code makes one owner, once. Everyone else joins with a one-time invite from the app
