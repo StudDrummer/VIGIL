@@ -7,7 +7,8 @@ so the next session (person or agent) can start from here instead of from memory
 Ready for a two-week run at home, then 1 or 2 homes of people the owner knows in February (docs/PILOT.md). The run starts only
 when the MIT THINK application is in (due December 31) and the bathroom sensor works. Target: one false alert a week or fewer.
 
-Live now: cloud, home01 and home02 on 34f1756 (confirmed with `vigilctl.py boxes`), app build 32 uploaded to TestFlight, the
+Live: cloud, home01 and home02 were on 34f1756 (confirmed with `vigilctl.py boxes`); e547e84 went to stable on 2027-01-01 at 4:06 PM
+(OWN_USUAL_V1 below, not yet confirmed on the boxes), app build 32 uploaded to TestFlight, the
 new website. The boxes are tagged and walled off in Tailscale (docs/SECURITY.md part 2; the policy carries its own tests).
 
 ## The camera compares people with their own usual in a new way (OWN_USUAL_V1, 2027-01-01, owner: "ship it")
@@ -42,15 +43,13 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
 - Next with real data: the radar's jitter and heights, and the camera's names at doorways (docs/ONE_BOX.md, "Before it can run in a home").
 - REAL_HOMES_V1: on recordings of 14 real homes not used for tuning, person_baseline.py's rule gave 8.9 notices a month and usual.py 1.2.
   Given whole days; live it judges part of one. Families are texted by another rule, _check_anomalies: 2.6 a month on active minutes alone.
-  The camera still uses the old rule. Changing it needs the owner.
+  Since then the camera got its own new rule (OWN_USUAL_V1 above).
 
 ## Ceiling radar, one per room, for homes that refuse a camera (2027-01-01, no sensor yet)
 - ROOM_RADAR_V1: relay/radar/room_radar.py, docs/CEILING_RADAR.md, tests/test_room_radar.py. New files only; no box, cloud, Jetson or app uses it.
 - Owner's reason: many people asked do not want a camera at home. Sensor proposed: Hi-Link LD6004 (positions of up to 3 people, $19).
 - Works against a pretend sensor only. Next: order the LD6004, then the tests and pass marks in docs/CEILING_RADAR.md, in order.
 - It records and never alerts. The bathroom radar below is unchanged and becomes the comparison for falls.
-- Noticed, not changed: person_baseline.py counts today in its own usual and flags at 1.5 spreads. In a simulation that marks about
-  13 of 100 ordinary days for each number.
 
 ## Bathroom radar, ready for the sensor (2026-12-25, main only)
 - HEIGHTS_V1, RADAR_CHARTS_V1, ROOM_MAP_V1, PILOT_V1: relay/radar/README.md. The Pi downloads this from `main`; the cloud and boxes are not touched.
