@@ -40,6 +40,7 @@ Owner's request: someone holding a box must not be able to break into VIGIL. The
   sends nothing. Owner's vision: people buy cameras, radars or both; the camera's name follows a person into a radar room.
 - Wanted by the owner: research, plan, code and simulation first, nothing bought and nobody filmed. The LD6004 is on hold, not approved.
 - The whole-home simulation found four ways to miss a fall in room_radar.py; fixed there, with tests.
+- DOOR_WALKS_V1: `identity_lab.py --doors`, 20 walks out through a door, mark fixed before any data. Not run yet; order of the labs: docs/LABS.md.
 - Next with real data: the radar's jitter and heights, and the camera's names at doorways (docs/ONE_BOX.md, "Before it can run in a home").
 - REAL_HOMES_V1: on recordings of 14 real homes not used for tuning, person_baseline.py's rule gave 8.9 notices a month and usual.py 1.2.
   Given whole days; live it judges part of one. Families are texted by another rule, _check_anomalies: 2.6 a month on active minutes alone.

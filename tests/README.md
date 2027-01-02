@@ -9,7 +9,7 @@
 
 The labs save their results after every trial and resume if the connection
 drops. Each packs a results file in the home folder
-(`vigil_fall_lab.tar.gz`, `vigil_identity_lab.tar.gz`). The fall lab's
+(`vigil_fall_lab.tar.gz`, `vigil_identity_lab.tar.gz`, and `vigil_door_walks.tar.gz` from `identity_lab.py --doors`). The fall lab's
 recordings can be replayed against the current code with `tools/fall_eval.py`.
 With `--video`, the fall lab also keeps a clip of each trial on the Jetson (never
 packed), so `tools/pose_compare.py` can test other pose models (TensorRT engines from

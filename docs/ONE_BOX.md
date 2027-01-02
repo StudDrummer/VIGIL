@@ -109,7 +109,7 @@ Each has a test in tests/test_home_brain.py.
 ## Before it can run in a home
 
 1. Real radar: the two measurements above, then docs/CEILING_RADAR.md's pass marks, unchanged.
-2. Camera: how often the name is right, wrong or "not sure" when somebody leaves through a door. The identity lab gives most of this.
+2. Camera: how often the name is right, wrong or "not sure" when somebody leaves through a door. `python3 tests/identity_lab.py --doors` measures it: 20 walks.
 3. Connect them: person_hook._write_in_view has to write the foot spot and "upright" too; the box has to fetch it. Not built: it touches the live
    camera server, and is only useful once a radar exists.
 4. Two weeks recording with alerts off. Then the owner decides.
